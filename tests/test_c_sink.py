@@ -105,3 +105,18 @@ def test_switch_tail_entered_by_goto(cc, tmp_path):
     got = sink.sunk(cc.items(src))
     assert set(stmt.gotos(got)) <= stmt.labels(got)
     behaves(tmp_path, "void f(void) { " + src + " }")
+
+
+def test_a_switch_without_a_default_takes_the_tail_for_values_no_case_names(cc, tmp_path):
+    """A value no case names falls to the tail after the ``switch`` that a ``goto`` in an arm
+    skips: a site goes in a ``default``, and code an arm's ``break`` takes too stays put."""
+    src = "switch (p) { case 1: x(); break; case 2: goto L1; }"
+    site = sink.sunk(cc.items(f"{src} z(); L1:; w(1);"))
+    want = "switch (p) { case 1: x(); z(); break; case 2: break; default: z(); } w(1);"
+    assert cc.same(site, want)
+    code = cc.items(f"{src} k = q + 1; L1:; w(k);")
+    assert cc.same(sink.sunk(code), cc.text(code))
+    alone = sink.sunk(cc.items("switch (p) { case 2: goto L1; } k = q + 1; L1:; w(k);"))
+    assert cc.same(alone, "switch (p) { case 2: break; default: k = q + 1; } w(k);")
+    for tail in ("z();", "k = q + 1;"):
+        behaves(tmp_path, f"void f(void) {{ {src} {tail} L1:; w(k); }}")
