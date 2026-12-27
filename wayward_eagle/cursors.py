@@ -39,18 +39,18 @@ class Cursor(NamedTuple):
     holds: tuple[Hold, ...]
 
 
-def _constant(n):
+def constant_value(n):
     """An integer with the same value on both integer models."""
     values = {v and v[0] for v in (ints.value(n, {}, bits) for bits in ints.MODELS)}
     return values.pop() if len(values) == 1 else None
 
 
-def _base(unit, n):
+def is_static_array(unit, n):
     """A static array, optionally behind a constant displacement and pointer casts."""
     while not isinstance(n, c.ID):
         if isinstance(n, c.Cast):
             n = n.expr
-        elif isinstance(n, c.BinaryOp) and n.op == "+" and _constant(n.right) is not None:
+        elif isinstance(n, c.BinaryOp) and n.op == "+" and constant_value(n.right) is not None:
             n = n.left
         else:
             return False
@@ -58,21 +58,21 @@ def _base(unit, n):
     return bool(sym and "[" in sym.type.canon and (sym.function is None or sym.storage == "static"))
 
 
-def _step(n):
+def constant_step(n):
     """The value advanced and its signed constant stride."""
     if isinstance(n, c.UnaryOp):
         return n.expr, 1 if "+" in n.op else -1
     expr, op, old = n.rvalue, n.op, n.lvalue
     if op == "=" and isinstance(expr, c.BinaryOp):
         old, op, expr = expr.left, expr.op, expr.right
-    if op == "+" and _constant(old) is not None:
+    if op == "+" and constant_value(old) is not None:
         old, expr = expr, old
-    if op in ("+", "-", "+=", "-=") and (amount := _constant(expr)):
+    if op in ("+", "-", "+=", "-=") and (amount := constant_value(expr)):
         return old, amount if op.startswith("+") else -amount
     return None
 
 
-def _first(cfg, start, stops, target=None):
+def first_stops(cfg, start, stops, target=None):
     """Return first reachable stops, short-circuiting on an optional target."""
     return frontier(cfg.succ, (start,), stops, target)
 
@@ -94,9 +94,9 @@ def frontier(edges, starts, stops, target=None):
     return hits
 
 
-def _path(cfg, start, end, blocked):
+def has_path(cfg, start, end, blocked):
     """Reach end without crossing an intervening write to the same cell."""
-    return end in _first(cfg, start, blocked, end)
+    return end in first_stops(cfg, start, blocked, end)
 
 
 class CursorIndex:
@@ -140,11 +140,11 @@ class CursorIndex:
                 return None
         else:
             idx = n.subscript
-            if _constant(idx) is None and not (
+            if constant_value(idx) is None and not (
                 isinstance(idx, c.ID) and self.unit.sema[idx].ref in self.stable
             ):
                 return None
-            if not _base(self.unit, n.name):
+            if not is_static_array(self.unit, n.name):
                 return None
         return q.key(n, self.unit, converted=False)
 
@@ -213,13 +213,13 @@ class CursorIndex:
         self.writes[key].add(i)
         if n is not self.graph.cfg.nodes[i] and not isinstance(n, c.UnaryOp):
             return
-        step = _step(n)
+        step = constant_step(n)
         vertex = i
         if not step and isinstance(n, c.Assignment) and n.op == "=":
             if source := self.definition(i, n.rvalue):
                 vertex, expr = source
                 if isinstance(expr, c.BinaryOp):
-                    step = _step(c.Assignment("=", dest, expr))
+                    step = constant_step(c.Assignment("=", dest, expr))
         if step:
             old, stride = step
             origin, src = self.source(vertex, old)
@@ -238,9 +238,9 @@ class CursorIndex:
             ):
                 continue
             value, limit = test.left, test.right
-            if _constant(value) is not None:
+            if constant_value(value) is not None:
                 value, limit = limit, value
-            sentinel = _constant(limit)
+            sentinel = constant_value(limit)
             if sentinel is None:
                 continue
             yes, no = cfg.succ[i]
@@ -254,11 +254,11 @@ class CursorIndex:
         cfg = self.graph.cfg
         retries, holds = [], []
         for i, sentinel, yes, no in self.guards.get((lookup, access), ()):
-            if not _path(cfg, lookup, i, writes) or not _path(
+            if not has_path(cfg, lookup, i, writes) or not has_path(
                 cfg, no, advance, writes | {i, lookup}
             ):
                 continue
-            if _path(cfg, yes, cfg.exit, writes | {i, lookup}):
+            if has_path(cfg, yes, cfg.exit, writes | {i, lookup}):
                 holds.append(Hold(i, sentinel))
             retries.extend(_resets(cfg, writes, (i, sentinel, yes), load, advance))
         return tuple(retries), tuple(holds)
@@ -271,11 +271,11 @@ def _resets(cfg, writes, branch, load, advance):
         reset = cfg.nodes[j]
         if not isinstance(reset, c.Assignment) or reset.op != "=":
             continue
-        restart = _constant(reset.rvalue)
+        restart = constant_value(reset.rvalue)
         if (
             restart is not None
-            and _path(cfg, yes, j, writes | {i})
-            and _path(cfg, j, load, writes - {j})
+            and has_path(cfg, yes, j, writes | {i})
+            and has_path(cfg, j, load, writes - {j})
         ):
             yield Retry(i, sentinel, j, restart)
 
@@ -295,20 +295,20 @@ def indexed(index):
     cfg = graph.cfg
     for i, dest, key, origin, stride in index.steps:
         writes = index.writes[key]
-        if not _path(cfg, i, cfg.exit, writes - {i}):
+        if not has_path(cfg, i, cfg.exit, writes - {i}):
             continue
         for load, lookup, access in dict.fromkeys(index.lookups[key]):
-            if not _path(cfg, cfg.entry, load, writes):
+            if not has_path(cfg, cfg.entry, load, writes):
                 continue
             if origin not in (i, load) and not (
-                _path(cfg, cfg.entry, origin, writes)
+                has_path(cfg, cfg.entry, origin, writes)
                 and (
-                    _path(cfg, origin, load, writes)
-                    or (_path(cfg, lookup, origin, writes) and _path(cfg, origin, i, writes))
+                    has_path(cfg, origin, load, writes)
+                    or (has_path(cfg, lookup, origin, writes) and has_path(cfg, origin, i, writes))
                 )
             ):
                 continue
-            if not _path(cfg, load, lookup, writes) or not _path(cfg, lookup, i, writes):
+            if not has_path(cfg, load, lookup, writes) or not has_path(cfg, lookup, i, writes):
                 continue
             retries, holds = index.transitions(load, lookup, access, i, writes)
             yield Cursor(dest, load, lookup, access, i, stride, retries, holds)
