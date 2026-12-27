@@ -51,6 +51,42 @@ def test_leaving_a_list_counts_every_way_out(cc):
     assert "v2" in flow.Graph(loop).leaving(arm)
 
 
+def test_the_one_reader_of_a_store_and_what_runs_before_it(cc):
+    """The node that alone reads what a store left, and the nodes between: none of code no path
+    from the store runs, and none known where another store, the entry, or the store read once
+    more in a loop may give what is read."""
+    lone = {
+        "v1 = 1; w(p); w(v1);": {"w(p)"},
+        "v1 = 1; if (p) { w(q); } w(v1);": {"p", "w(q)"},
+        "for (;;) { v1 = 1; w(p); w(v1); }": {"w(p)"},
+        "w(v1 = 2); v1 = 1; w(v1);": set(),
+        "v1 = 1; goto L1; w(q); L1:; w(v1);": set(),
+    }
+    lost = (
+        "if (p) { v1 = 1; } w(v1);",
+        "v1 = 1; if (p) { v1 = 2; } w(v1);",
+        "v1 = 1; while (p) { w(v1); }",
+    )
+
+    def found(src):
+        items = cc.items(src)
+        graph, name = flow.Graph(items), "v1"
+        d = next(n for n, e in enumerate(graph.expr) if flow.copy_of(e) == (name, 1))
+        u = graph.only_reader(d, name)
+        assert "v1)" in cc.text([graph.expr[u]]), src
+        return graph, graph.between(d, u, name)
+
+    for src, want in lone.items():
+        graph, got = found(src)
+        shown = {cc.text([graph.expr[n]]) for n in got if graph.expr[n] is not None}
+        assert shown == {cc.text(cc.items(f"{e};")) for e in want}, src
+    for src in lost:
+        assert found(src)[1] is None, src
+    twice = cc.items("v1 = 1; w(v1); w(v1);")
+    graph = flow.Graph(twice)
+    assert graph.only_reader(graph.at[id(twice), 0], "v1") is None
+
+
 def test_copies_are_available_until_either_side_is_stored(cc):
     """``v = u`` is available until ``v`` or ``u`` is stored, and after a join only when
     it is on every path into it."""

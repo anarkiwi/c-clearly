@@ -148,7 +148,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
         self.entry = self._list(items, 0, None, None, None)
         for n, name in gotos:
             self.succ[n] = [self.labels.get(name, 0)]
-        self._live = self._copies = None
+        self._live = self._wanted = self._copies = self._back = self._reachable = None
 
     def mask(self, names):
         """The mask of variable ``names``."""
@@ -224,36 +224,84 @@ class Graph:  # pylint: disable=too-many-instance-attributes
 
     def reachable(self):
         """The nodes control reaches from the entry."""
-        return reached(self.succ, [self.entry])
+        if self._reachable is None:
+            self._reachable = reached(self.succ, [self.entry])
+        return self._reachable
 
     def predecessors(self):
         """``[[node]]`` of each node's predecessors."""
-        return self._preds()
+        if self._back is None:
+            self._back = [[] for _ in self.succ]
+            for n, ss in enumerate(self.succ):
+                for s in ss:
+                    self._back[s].append(n)
+        return self._back
 
-    def _preds(self):
-        preds = [[] for _ in self.succ]
-        for n, ss in enumerate(self.succ):
-            for s in ss:
-                preds[s].append(n)
-        return preds
+    def only_reader(self, d, v):
+        """The one node that may read the value node ``d`` stores in variable ``v``, None where
+        several do or none does."""
+        if self._wanted is None:
+            self._wanted = self._ahead(self.use)
+        bit, found = self.mask((v,)), None
+        seen, todo = set(), [n for n in self.succ[d] if self._wanted[n] & bit]
+        while todo:
+            n = todo.pop()
+            if n in seen:
+                continue
+            seen.add(n)
+            if self.use[n] & bit:
+                if found is not None:
+                    return None
+                found = n
+            if n != d and not self.kill[n] & bit:
+                todo += [s for s in self.succ[n] if self._wanted[s] & bit]
+        return found
+
+    def between(self, d, u, v):
+        """The nodes that may run after node ``d`` stores variable ``v`` and before node ``u``
+        reads it; None where another store of ``v``, or none, may give what ``u`` reads, or
+        ``u`` may read what ``d`` stored once more."""
+        bit, preds = self.mask((v,)), self.predecessors()
+        seen, todo = {u}, [u]
+        while todo:
+            n = todo.pop()
+            if n == self.entry:
+                return None
+            for p in preds[n]:
+                if p == d:
+                    continue
+                if p == u or self.store[p] & bit:
+                    return None
+                if p not in seen:
+                    seen.add(p)
+                    todo.append(p)
+        run = self.reachable()
+        if d not in run:
+            run = reached(self.succ, self.succ[d], {d, u})
+        return (seen & run) - {u}
 
     def live(self):
         """``[mask]`` of the variables live into each node: read before stored on some path
         from it."""
         if self._live is None:
-            live, preds = [0] * len(self.succ), self._preds()
-            todo = list(range(len(self.succ)))
-            while todo:
-                n = todo.pop()
-                out = 0
-                for s in self.succ[n]:
-                    out |= live[s]
-                got = self.gen[n] | (out & ~self.kill[n])
-                if got != live[n]:
-                    live[n] = got
-                    todo += preds[n]
-            self._live = live
+            self._live = self._ahead(self.gen)
         return self._live
+
+    def _ahead(self, reads):
+        """``[mask]`` of the variables ``reads`` gives of some node on a path from each, itself
+        first, that stores them at no node before."""
+        out, preds = [0] * len(self.succ), self.predecessors()
+        todo = list(range(len(self.succ)))[::-1]
+        while todo:
+            n = todo.pop()
+            got = 0
+            for s in self.succ[n]:
+                got |= out[s]
+            got = reads[n] | (got & ~self.kill[n])
+            if got != out[n]:
+                out[n] = got
+                todo += preds[n]
+        return out
 
     def live_out(self, n):
         """The variables live out of node ``n``."""
@@ -283,13 +331,19 @@ class Graph:  # pylint: disable=too-many-instance-attributes
         if self._copies is None:
             made = [copy_of(e) if e is not None else None for e in self.expr]
             pairs = sorted({c for c in made if c is not None}, key=repr)
-            gen = [1 << pairs.index(c) if c else 0 for c in made]
-            kill = [0] * len(self.succ)
-            for k, (v, u) in enumerate(pairs):
-                vu = self.mask((v, u) if isinstance(u, str) else (v,))
-                for n, s in enumerate(self.store):
-                    if s & vu and not gen[n] >> k & 1:
-                        kill[n] |= 1 << k
+            at = {c: k for k, c in enumerate(pairs)}
+            gen = [1 << at[c] if c else 0 for c in made]
+            of = [0] * len(self.bits)
+            for k, pair in enumerate(pairs):
+                for v in filter(self.bits.__contains__, pair):
+                    of[self.bits[v]] |= 1 << k
+            kill = []
+            for s, made_here in zip(self.store, gen):
+                gone = 0
+                while s:
+                    gone |= of[(s & -s).bit_length() - 1]
+                    s &= s - 1
+                kill.append(gone & ~made_here)
             ins = self._must(gen, kill, (1 << len(pairs)) - 1)
             self._copies = [{c for k, c in enumerate(pairs) if m >> k & 1} for m in ins]
         return self._copies
@@ -297,7 +351,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
     def _must(self, gen, kill, full):
         """``[mask]`` into each node of a forward problem holding on every path from the
         entry: ``gen`` and ``kill`` the masks each node adds and removes."""
-        preds = self._preds()
+        preds = self.predecessors()
         ins, outs = [full] * len(self.succ), [full] * len(self.succ)
         todo = list(range(len(self.succ)))
         while todo:
@@ -394,17 +448,17 @@ def propagated(items, types, stops=None):
             else u in types and q.key(types[v]) == q.key(types[u])
         )
     }
-    ok = {p for p in same if all(_covered(graph, n, p, avail) for n in _makers(graph, p))}
+    makers = {}
+    for n, e in enumerate(graph.expr):
+        if e is not None and (pair := copy_of(e)) in same:
+            makers.setdefault(pair, []).append(n)
+    ok = {p for p in same if all(_covered(graph, n, p, avail) for n in makers.get(p, ()))}
 
     def fix(lst, i, st):
         nodes = graph.heads.get((id(lst), i), [])
         return rehead(st, [_renamed(e, dict(avail[n] & ok)) or e for e, n in zip(heads(st), nodes)])
 
     return remap(items, fix)
-
-
-def _makers(graph, pair):
-    return [n for n, e in enumerate(graph.expr) if e is not None and copy_of(e) == pair]
 
 
 def _covered(graph, start, pair, avail):
