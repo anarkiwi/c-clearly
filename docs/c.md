@@ -10,7 +10,7 @@ The census, the reducer and other C-reading tools share it.
 - **IR**: `c_ast`, a maintained, dependency-free node set with a C generator. pycparser's own
   parser never reads a file; it parses only the type spellings clang prints, into `c_ast`
   type trees.
-- **Loading**: `orjson`; the census runs files in a process pool.
+- **Loading**: `msgspec`; the census runs files in a process pool.
 
 ## clang
 

@@ -6,14 +6,13 @@ are no nodes: each node's :class:`Info` holds what clang knows of them."""
 from __future__ import annotations
 
 import functools
-import json
 import pathlib
 import platform
 import re
 import subprocess
 from typing import NamedTuple
 
-import orjson
+import msgspec
 import ziglang
 from pycparser import c_ast, c_parser
 
@@ -978,10 +977,7 @@ def load(path, include=(), args=(), target=HOST):
     by the pinned clang for ``target`` with further compiler ``args``."""
     path = str(pathlib.Path(path).resolve())
     raw = dump(path, [*(f"-I{d}" for d in include), *args], target)
-    try:
-        data = orjson.loads(raw)
-    except orjson.JSONDecodeError:
-        data = json.loads(raw)
+    data = msgspec.json.decode(raw)
     del raw
     imp = _Import(path)
     ext = imp.unit(data)
