@@ -1,7 +1,8 @@
 """Forward gotos by their reaching condition: a label every goto to which ends a path through
 the ``if`` statement before it goes, the statements between them guarded by the negated
-condition of those paths, when each condition still holds there; and loops left by gotos
-and one ``break`` to a tail ending in a jump left by ``break`` alone (docs/rewrites.md)."""
+condition of those paths, when each condition was tested and still holds there; and loops
+left by gotos and one ``break`` to a tail ending in a jump left by ``break`` alone
+(docs/rewrites.md)."""
 
 from __future__ import annotations
 
@@ -81,7 +82,7 @@ class _Joiner:  # pylint: disable=too-few-public-methods
         i = holders[0]
         held = sum(isinstance(n, c_ast.Goto) and n.name == name for n in q.walk(items[i]))
         between = items[i + 1 : j]
-        if held != self.counts[name] or labels(between):
+        if held != self.counts[name] or labels(items[i:j] if between else []):
             return None
         st = _tailed(items[i], name)
         try:

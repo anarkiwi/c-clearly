@@ -282,8 +282,9 @@ reachability):
     moved into that other arm) goes, the gotos with it, and the statements between the `if`
     and the label are guarded by the negation of the paths' conditions (each `&&` of the
     path's tests, `||` of the paths, negated by De Morgan's laws); where statements lie
-    between, each test must have no effect, store nothing, spell no `volatile` and read
-    nothing the `if` changes after it;
+    between, the `if` must hold no label (a jump to it passes the tests by) and each test
+    have no effect, store nothing, spell no `volatile` and read nothing the `if` changes
+    after it;
 
   each where the cognitive complexity, counted as printed (`else if`), does not rise;
 - *values returned from each arm* (`wayward_eagle.c.returns`): in a function returning a
