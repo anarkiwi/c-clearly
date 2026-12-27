@@ -67,6 +67,19 @@ def test_gotos_whose_condition_does_not_hold_stay(cc, body):
     assert "goto" in joined(cc, body)
 
 
+def test_an_arm_entered_past_its_test_keeps_its_gotos(cc):
+    """A goto into an arm goes on to the statements after the ``if`` whatever its test holds."""
+    body = "if (g()) goto M; if (v1) { if (v2) goto L; } else { M:; x(); } y(); L:; z();"
+    assert joined(cc, body) == cc.text(cc.items(body, SIG))
+
+
+def test_an_arm_entered_past_its_test_still_joins_an_empty_tail(cc):
+    """With nothing between the ``if`` and the label no condition is tested again."""
+    body = "if (g()) goto M; if (v1) { if (v2) { w(v2); goto L; } } else { M:; x(); } L:; z();"
+    want = "if (g()) goto M; if (v1) { if (v2) { w(v2); } } else { M:; x(); } z();"
+    assert joined(cc, body) == cc.text(cc.items(want, SIG))
+
+
 def test_held_paths(cc):
     """Paths through an ``if`` ending in the goto, each condition unchanged after it."""
     # pylint: disable=protected-access

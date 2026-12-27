@@ -12,7 +12,7 @@ from pycparser import c_ast
 from . import query as q
 from . import volatiles
 from .ints import MODELS, Int, common, literal, promoted, type_of
-from .listflow import Graph, reached
+from .listflow import Graph
 from .stmt import braced, heads, positions, reheaded, settled, spliced
 
 #: The most nodes (types aside) the use's expression may hold once ``e`` stands in it.
@@ -268,6 +268,7 @@ class Folder:  # pylint: disable=too-few-public-methods
         self.arrays = frozenset(
             k for k, t in (outer or {}).items() if isinstance(t, c_ast.ArrayDecl)
         )
+        self._facts = {}
 
     def __call__(self, items):
         """``items`` with each fold that applies made, until none does."""
@@ -276,8 +277,14 @@ class Folder:  # pylint: disable=too-few-public-methods
     def _once(self, items):
         graph = Graph(items, self.stops)
         before = q.cognitive(braced(items))
-        for lst, i, st in positions(items):
-            site = self._site(graph, items, (id(lst), i), st)
+        every = list(positions(items))
+        owners = {}
+        for lst, i, st in every:
+            at = id(lst), i
+            for n, e in zip(graph.heads.get(at, ()), heads(st)):
+                owners.setdefault(n, (st, at, e))
+        for lst, i, st in every:
+            site = self._site(graph, owners, (id(lst), i), st)
             if site is None:
                 continue
             new = q.replaced(
@@ -288,9 +295,16 @@ class Folder:  # pylint: disable=too-few-public-methods
                 return got
         return None
 
-    def _site(self, graph, items, spot, st):
+    def _does(self, e):
+        """The :class:`Facts` of the whole of expression ``e``: nodes are never changed once
+        built."""
+        if e not in self._facts:
+            self._facts[e] = facts(e, self.local, arrays=self.arrays)
+        return self._facts[e]
+
+    def _site(self, graph, owners, spot, st):
         """The :class:`Site` folding definition ``st`` at position ``spot``, None when it does
-        not fold."""
+        not fold; ``owners`` is ``{node: (statement, position, expression)}``."""
         if not (
             isinstance(st, c_ast.Assignment)
             and st.op == "="
@@ -299,19 +313,19 @@ class Folder:  # pylint: disable=too-few-public-methods
         ):
             return None
         v, d = st.lvalue.name, graph.heads.get(spot, [None])[0]
-        mine = facts(st.rvalue, self.local, arrays=self.arrays)
+        mine = self._does(st.rvalue)
         if d is None or mine.stores or v in mine.reads or q.commas(st.rvalue):
             return None
         if volatiles.named(v, self.types.local) or volatiles.touches(st.rvalue):
             return None
-        readers = _reach_reads(graph, d, graph.mask((v,)))
-        found = _use_of(items, graph, readers[0]) if len(readers) == 1 else None
+        reader = graph.only_reader(d, v)
+        found = owners.get(reader)
         if found is None:
             return None
         reads = occurrences(found[2], v)
         if len(reads) != 1 or v in _stores_in(found[2], v):
             return None
-        site = Site(v, st.rvalue, spot, d, found[0], found[1], readers[0], found[2], reads[0])
+        site = Site(v, st.rvalue, spot, d, found[0], found[1], reader, found[2], reads[0])
         return site if self.legal(graph, site, mine) else None
 
     def legal(self, graph, site, mine, same=True):
@@ -326,25 +340,17 @@ class Folder:  # pylint: disable=too-few-public-methods
         """Whether the definition alone reaches the use, the use runs once for each time it
         runs, and nothing on a path between them clashes with its value (one with an effect:
         nothing is between them)."""
-        d, u, bit = site.node, site.at, graph.mask((site.var,))
-        others = [s for n, m in enumerate(graph.store) if m & bit and n != d for s in graph.succ[n]]
-        if u in reached(graph.succ, [graph.entry, *others], {d}):
+        d, u = site.node, site.at
+        between = graph.between(d, u, site.var)
+        if between is None:
             return False
-        if u in reached(graph.succ, graph.succ[u], {d}):
-            return False
-        preds = graph.predecessors()
         if mine.effect:
-            return graph.succ[d] == [u] and preds[u] == [d]
-        between = reached(graph.succ, graph.succ[d], {d, u}) & reached(preds, preds[u], {d, u})
-        for n in between - {d, u}:
-            e = graph.expr[n]
-            if e is not None and (
-                clash(mine, facts(e, self.local, arrays=self.arrays))
-                or graph.store[n] & bit
-                or (mine.memory and volatiles.touches(e))
-            ):
-                return False
-        return True
+            return graph.succ[d] == [u] and graph.predecessors()[u] == [d]
+        return not any(
+            clash(mine, self._does(e)) or (mine.memory and volatiles.touches(e))
+            for e in (graph.expr[n] for n in between)
+            if e is not None
+        )
 
     def _inside(self, site, mine):
         """Whether the rest of the use's expression lets the value move in: no clash with
@@ -430,22 +436,6 @@ def valued(parent, read):
     if isinstance(parent, c_ast.BinaryOp) and parent.op in ("&&", "||"):
         return True
     return isinstance(parent, c_ast.TernaryOp) and parent.cond is read
-
-
-def _reach_reads(graph, d, bit):
-    """The nodes reading the variable of ``bit`` that the store at node ``d`` reaches."""
-    edges = [[] if graph.kill[n] & bit else s for n, s in enumerate(graph.succ)]
-    return sorted(n for n in reached(edges, graph.succ[d], {d}) if graph.use[n] & bit)
-
-
-def _use_of(items, graph, n):
-    """``(statement, position, expression)`` of the statement of ``items`` evaluating node
-    ``n``."""
-    for lst, i, st in positions(items):
-        nodes = graph.heads.get((id(lst), i), [])
-        if n in nodes:
-            return st, (id(lst), i), heads(st)[nodes.index(n)]
-    return None
 
 
 def occurrences(e, v):

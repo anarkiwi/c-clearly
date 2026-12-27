@@ -269,7 +269,7 @@ reachability):
 - *sunk tails* (`wayward_eagle.c.sink`): a label every `goto` to which lies in the statements
   before it in its own list goes, the statements between the first of them and the label
   put on each path falling to it (an `if` not taken, an arm's end, before a `break` of a
-  `switch` the `goto` breaks out of), each `goto` leaving, where that keeps or lowers the
+  `switch` the `goto` breaks out of, the `default` a `switch` lacks), each `goto` leaving, where that keeps or lowers the
   cost; a `goto` inside a loop, a label also reached from after it, or a tail holding code
   that would go on two paths (no statement of code is copied), stays;
 - *joins by condition* (`wayward_eagle.c.joins`), nested lists first:
@@ -282,8 +282,9 @@ reachability):
     moved into that other arm) goes, the gotos with it, and the statements between the `if`
     and the label are guarded by the negation of the paths' conditions (each `&&` of the
     path's tests, `||` of the paths, negated by De Morgan's laws); where statements lie
-    between, each test must have no effect, store nothing, spell no `volatile` and read
-    nothing the `if` changes after it;
+    between, the `if` must hold no label (a jump to it passes the tests by) and each test
+    have no effect, store nothing, spell no `volatile` and read nothing the `if` changes
+    after it;
 
   each where the cognitive complexity, counted as printed (`else if`), does not rise;
 - *values returned from each arm* (`wayward_eagle.c.returns`): in a function returning a

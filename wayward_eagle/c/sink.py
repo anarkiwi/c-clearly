@@ -11,7 +11,7 @@ from pycparser import c_ast
 
 from . import query as q
 from .stmt import arms, block, braced, cost, ends_in_jump, is_goto, is_site, mapped, negate
-from .stmt import labels, rebuild
+from .stmt import has_default, labels, rebuild
 
 
 class _Held(ValueError):
@@ -39,7 +39,8 @@ def _sunk(items, tail, label, placed, *, after=None):  # pylint: disable=too-man
     """``items`` then ``tail``, each ``goto label`` in ``items`` leaving past ``tail``: a copy
     of ``tail`` (:func:`_placed`) on each path falling off their end. In a ``switch`` arm
     (``after`` what follows the ``switch``) a ``break`` takes ``after`` first, as falling off
-    the arm's end does, and a ``goto label`` breaks."""
+    the arm's end does, and a ``goto label`` breaks; a ``switch`` without a ``default`` gets
+    one of ``tail``, the path of a value no case names."""
     for j, st in enumerate(items):
         if _gotos([st], label) or after is not None and _breaks(st):
             nested = isinstance(st, (c_ast.If, c_ast.Switch))
@@ -71,7 +72,10 @@ def _into(st, rest, label, placed, after):
         return [c_ast.If(st.cond, braced(then), braced(els), st.coord)]
     if isinstance(st, c_ast.Switch) and after is None:
         lists = [_sunk(b, rest, label, placed, after=rest) for _, b in arms(st)]
-        return [rebuild(st, lists)]
+        new = rebuild(st, lists)
+        if rest and not has_default(st):
+            block(new.stmt).append(c_ast.Default([braced(_placed(rest, placed))]))
+        return [new]
     raise _Held(label)
 
 

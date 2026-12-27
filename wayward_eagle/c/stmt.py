@@ -74,6 +74,11 @@ def arms(sw):
     return out
 
 
+def has_default(sw):
+    """Whether a ``switch`` in the arms form has a ``default`` label."""
+    return any(isinstance(x, c_ast.Default) for x in block(sw.stmt))
+
+
 def children(st):
     """The statement lists nested in ``st``: a ``switch``'s arms, or its body as written
     while a statement of it is not under a label."""
@@ -352,8 +357,7 @@ def _da(  # pylint: disable=too-many-return-statements,too-many-branches,too-man
             got = [(chain, _da(b, v, done, stops)) for chain, b in arms(st)]
             if not all(ok for _, (_, ok) in got):
                 return done, False
-            dflt = any(isinstance(x, c_ast.Default) for chain, _ in got for x in chain)
-            done = done or (dflt and all(a for _, (a, _) in got))
+            done = done or (has_default(st) and all(a for _, (a, _) in got))
         else:
             done, ok = _leaf(st, v, done)
             if not ok:
