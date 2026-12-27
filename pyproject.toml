@@ -19,7 +19,7 @@ classifiers = [
 dependencies = [
     "clang-format==23.1.8",
     "clang-tidy==23.1.7",
-    "orjson==3.13.0",
+    "msgspec==0.23.0",
     "pycparser==3.12",
     "pyyaml==6.0.5",
     "tqdm>=4",
@@ -45,7 +45,7 @@ packages = ["wayward_eagle", "wayward_eagle.c"]
 line-length = 100
 
 [tool.pylint.main]
-extension-pkg-allow-list = ["orjson"]
+extension-pkg-allow-list = ["msgspec"]
 
 [tool.pylint.format]
 max-line-length = 100
