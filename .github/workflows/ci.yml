@@ -28,8 +28,15 @@ jobs:
         run: black --check wayward_eagle tests
       - name: Lint
         run: pylint wayward_eagle tests
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pysayme
+          key: pysayme-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: pysayme-${{ runner.os }}-${{ matrix.python-version }}-
+      - name: Duplicates
+        run: pysayme check --behaviour
       - name: Test
-        run: pytest tests --pysayme --pysayme-behaviour -n auto --cov=wayward_eagle --cov-fail-under=85
+        run: pytest tests -n auto --dist=worksteal --cov=wayward_eagle --cov-fail-under=85
 
   csmith:
     runs-on: ubuntu-latest
