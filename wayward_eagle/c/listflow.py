@@ -456,7 +456,7 @@ def propagated(items, types, stops=None):
 
     def fix(lst, i, st):
         nodes = graph.heads.get((id(lst), i), [])
-        return rehead(st, [_renamed(e, dict(avail[n] & ok)) or e for e, n in zip(heads(st), nodes)])
+        return rehead(st, [_renamed(e, avail[n] & ok) for e, n in zip(heads(st), nodes)])
 
     return remap(items, fix)
 
@@ -471,23 +471,30 @@ def _covered(graph, start, pair, avail):
         if n in seen:
             continue
         seen.add(n)
-        if graph.use[n] & v and (pair not in avail[n] or not _renamed(graph.expr[n], dict([pair]))):
+        if graph.use[n] & v and (pair not in avail[n] or not _safe_copy(graph.expr[n], *pair)):
             return False
         if not graph.kill[n] & v:
             todo += graph.succ[n]
     return True
 
 
-def _renamed(e, names):
-    """``e`` reading ``names[v]`` for each ``v`` (:func:`query.renamed`), ``e`` itself when
-    none applies, None when ``e`` stores to a replacement, or to a ``v`` but as ``v = e``."""
-    names = {v: u for v, u in names.items() if v in q.reads(e)}
-    if not names:
+def _safe_copy(e, name, source):
+    """A read may use the copy unless its source changes or another store redefines it."""
+    _, _, _, stored = _facts(e)
+    if source in stored:
+        return False
+    return name not in stored or (assigned(e) == name and name not in q.writes(e.rvalue))
+
+
+def _renamed(e, pairs):
+    """Substitute available copies together when all the reads are safe."""
+    if not pairs:
         return e
-    stored = q.writes(e)
-    if set(names.values()) & stored:
-        return None
-    top = assigned(e)
-    if (stored - {top}) & set(names) or (top in names and top in q.writes(e.rvalue)):
-        return None
-    return q.renamed(e, {v: constant(u) if isinstance(u, int) else u for v, u in names.items()})
+    reads, _, _, _ = _facts(e)
+    names = {}
+    for name, source in pairs:
+        if name in reads:
+            if not _safe_copy(e, name, source):
+                return e
+            names[name] = constant(source) if isinstance(source, int) else source
+    return q.renamed(e, names) if names else e

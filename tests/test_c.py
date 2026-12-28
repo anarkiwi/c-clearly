@@ -151,6 +151,7 @@ def test_opaque_and_computed_goto(unit):
     assert asm.kind == "GCCAsmStmt" and asm.text == 'asm volatile("nop")'
     (goto,) = c.jumps(g)
     assert isinstance(goto.name, c_ast.ArrayRef) and c.targets(g) == set()
+    assert query.reads(query.renamed(goto, {"k": "index"})) == {"t", "index"}
     assert "goto *t[k];" in c.text(g) and "{&&a}" in c.text(g)
 
 
@@ -294,3 +295,17 @@ def test_parentheses_where_precedence_or_readers_need_them(node, want):
     """Left operands of one precedence group associate unparenthesized; a conditional
     operator's operands are parenthesized only where they bind no tighter."""
     assert c.text(node) == want
+
+
+def test_shared_read_positions():
+    """A shared identifier can occur in both read and non-read positions."""
+    x = c_ast.ID("x")
+    call = c_ast.FuncCall(x, c_ast.ExprList([x, c_ast.StructRef(x, ".", x)]))
+    expr = c_ast.Assignment("=", x, call)
+    assert query.reads(expr) == {"x"}
+    changed = query.renamed(expr, {"x": "y"})
+    arg, member = changed.rvalue.args.exprs
+    assert changed.lvalue is changed.rvalue.name is member.field is x
+    assert arg.name == member.name.name == "y"
+    assert call.args.exprs[0] is x
+    assert query.reads(changed) == {"y"}

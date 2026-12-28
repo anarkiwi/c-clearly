@@ -58,8 +58,13 @@ def statements(n):
 
 def commas(n):
     """Every comma expression in ``n``: an ``ExprList`` that is no call's arguments."""
-    args = {id(c.args) for c in walk(n) if isinstance(c, c_ast.FuncCall)}
-    return [c for c in walk(n) if isinstance(c, c_ast.ExprList) and id(c) not in args]
+    args, expressions = set(), []
+    for node in walk(n):
+        if isinstance(node, c_ast.FuncCall):
+            args.add(node.args)
+        elif isinstance(node, c_ast.ExprList):
+            expressions.append(node)
+    return [expr for expr in expressions if expr not in args]
 
 
 def _attrs(n):
@@ -140,19 +145,42 @@ def clone(n):
 def replaced(n, f):
     """``n`` with each node for which ``f`` gives a node replaced by it, outermost first; the
     unchanged subtrees shared, nothing changed in place."""
+    return _replace(n, f, _children)
+
+
+def _children(n):
+    if isinstance(n, c_ast.Goto) and isinstance(n.name, c_ast.Node):
+        return (("name", n.name),)
+    return n.children()
+
+
+def _read_children(n):
+    """Child edges that can contain variable reads."""
+    if isinstance(n, TYPES):
+        return ()
+    if isinstance(n, c_ast.Assignment) and n.op == "=" and isinstance(n.lvalue, c_ast.ID):
+        return (("rvalue", n.rvalue),)
+    if isinstance(n, c_ast.StructRef):
+        return (("name", n.name),)
+    if isinstance(n, c_ast.FuncCall) and isinstance(n.name, c_ast.ID):
+        return (("args", n.args),) if n.args is not None else ()
+    return _children(n)
+
+
+def _replace(n, f, children):
     got = f(n)
     if got is not None:
         return got
     out = None
-    for name, child in n.children():
-        new = replaced(child, f)
+    for name, child in children(n):
+        new = _replace(child, f, children)
         if new is not child:
             out = out or copy.copy(n)
             attr, _, index = name.partition("[")
             if index:
-                items = list(getattr(out, attr))
-                items[int(index[:-1])] = new
-                setattr(out, attr, items)
+                if getattr(out, attr) is getattr(n, attr):
+                    setattr(out, attr, list(getattr(n, attr)))
+                getattr(out, attr)[int(index[:-1])] = new
             else:
                 setattr(out, attr, new)
     return out or n
@@ -161,19 +189,14 @@ def replaced(n, f):
 def renamed(e, mapping):
     """Expression ``e`` reading ``mapping[v]`` (a variable's name or an expression) wherever
     it reads variable ``v``."""
-    skip = {
-        id(x.lvalue if isinstance(x, c_ast.Assignment) else x.name)
-        for x in walk(e)
-        if (isinstance(x, c_ast.Assignment) and x.op == "=") or isinstance(x, c_ast.FuncCall)
-    } | {id(x.field) for x in walk(e) if isinstance(x, c_ast.StructRef)}
 
     def f(x):
-        if isinstance(x, c_ast.ID) and id(x) not in skip and x.name in mapping:
+        if isinstance(x, c_ast.ID) and x.name in mapping:
             got = mapping[x.name]
             return c_ast.ID(got, x.coord) if isinstance(got, str) else got
         return None
 
-    return replaced(e, f)
+    return _replace(e, f, _read_children)
 
 
 def equal(a, b, unit=None):
@@ -264,24 +287,14 @@ def writes(n):
 def reads(n):
     """The variables ``n`` reads: every name it mentions but a called function's and an
     assignment's target (a compound assignment's target is read)."""
-    skips = {
-        id(c.lvalue)
-        for c in walk(n)
-        if isinstance(c, c_ast.Assignment) and c.op == "=" and variable(c.lvalue) is not None
-    }
     out, todo = set(), [n]
     while todo:
-        c = todo.pop()
-        if c is None or id(c) in skips or isinstance(c, TYPES):
-            continue
-        if isinstance(c, c_ast.ID):
-            out.add(c.name)
-        elif isinstance(c, c_ast.StructRef):
-            todo.append(c.name)
-        elif isinstance(c, c_ast.FuncCall) and isinstance(c.name, c_ast.ID):
-            todo.append(c.args)
+        node = todo.pop()
+        if isinstance(node, c_ast.ID):
+            out.add(node.name)
         else:
-            todo += kids(c)
+            for _, child in _read_children(node):
+                todo.append(child)
     return out
 
 
