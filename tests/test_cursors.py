@@ -123,3 +123,17 @@ def test_hold(tmp_path):
     )
     assert [r["sentinel"] for r in row["retries"]] == [17]
     assert [h["sentinel"] for h in row["holds"]] == [31]
+
+
+def test_first_resets(tmp_path):
+    """Separate alternative resets from a write behind another reset."""
+    (row,) = sample(
+        tmp_path,
+        """while(data[position]==42) {
+            if (channel==1) position=7;
+            else if (channel==2) position=5;
+            else { position=2; position=3; }
+        }
+        position++;""",
+    )
+    assert sorted(r["restart"] for r in row["retries"]) == [5, 7]

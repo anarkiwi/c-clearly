@@ -267,16 +267,18 @@ class CursorIndex:
 def _resets(cfg, writes, branch, load, advance):
     """Follow a reset back to the same load before any competing advance."""
     i, sentinel, yes = branch
-    for j in sorted(writes - {advance}):
+    if len(writes) == 1:
+        return
+    resets = first_stops(cfg, yes, writes | {i}) - {i, advance}
+    if not resets:
+        return
+    reaching = frontier(cfg.pred, cfg.pred[load], writes) | {load}
+    for j in sorted(resets & reaching):
         reset = cfg.nodes[j]
         if not isinstance(reset, c.Assignment) or reset.op != "=":
             continue
         restart = constant_value(reset.rvalue)
-        if (
-            restart is not None
-            and has_path(cfg, yes, j, writes | {i})
-            and has_path(cfg, j, load, writes - {j})
-        ):
+        if restart is not None:
             yield Retry(i, sentinel, j, restart)
 
 
