@@ -18,7 +18,8 @@ print(c.render(c.prototypes(pieces) + pieces))  # the static pieces first, fd's 
   with clang's types, implicit casts, declarations and source ranges; queries, rendering
   and `reduce_function`.
 - [Rewrites](docs/rewrites.md): what each rewrite does and when it applies.
-- [Player state](docs/sidnames.md) — `wayward-eagle sid-state play.c --state state.c -I include --format c`.
+- [Cursors](docs/cursors.md) — `wayward-eagle cursors FILE.c... -I DIR`: indexed state a function advances
+  between calls, and the branches that guard it.
 - [Generated C regions](docs/regions.md) — `wayward-eagle regions FILE.c -I DIR -o OUT.c`.
 - [Census](docs/census.md): `wayward-eagle census FILE.c... [-I DIR] [--json]` lists C's
   readability defects by class (clang-tidy's checks and checks over clang's AST: dead stores,
