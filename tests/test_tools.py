@@ -34,3 +34,23 @@ def test_main_falling_off_is_found_and_assumed_when_gcc_is_slow(tmp_path):
     assert SCORE.main_falls_off(tmp_path / "off.c", flags, tmp_path)
     assert not SCORE.main_falls_off(tmp_path / "ok.c", flags, tmp_path)
     assert SCORE.main_falls_off(tmp_path / "ok.c", flags, tmp_path, timeout=1e-4)
+
+
+def test_reduction_metrics(tmp_path, monkeypatch):
+    """A paired measurement includes helpers, jumps and failed compilations."""
+    monkeypatch.syspath_prepend(str(TOOLS))
+    spec = importlib.util.spec_from_file_location(
+        "reduction_metrics", TOOLS / "reduction_metrics.py"
+    )
+    report = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(report)
+    src = tmp_path / "probe.c"
+    src.write_text("int f(int n){if(n)goto done;return 1;done:return 0;}", encoding="utf-8")
+    row = report.measure((src, tmp_path / "result", [], 60))
+    assert row["outcome"] == "ok"
+    assert row["before"]["gotos"] == 1
+    assert row["before"]["functions"]["f"]["complexity"] > 0
+    assert row["after"]["object_bytes"] > 0 and row["peak_kib"] > 0
+    src.write_text("int f( {", encoding="utf-8")
+    failed = report.measure((src, tmp_path / "bad", [], 60))
+    assert failed["outcome"] == "reduce" and "CError" in failed["error"]

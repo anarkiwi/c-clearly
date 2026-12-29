@@ -416,6 +416,31 @@ class _Search:  # pylint: disable=too-many-instance-attributes
         shared = {v for v, n in mentions(chunk).items() if self.uses[v] > n}
         return Rest(shared, set(), self.graph)
 
+    def planned(self, name):
+        """First cut of a maximum-saving set of disjoint subtrees.
+
+        In preorder taking k forbids exactly [k+1, end[k]). Charge exit tests at
+        their actual nesting, then minimize helpers and parameters on equal gains.
+        Recompute after contracting a cut since live inputs and outputs may change.
+        """
+        n = len(self.blocks)
+        scores = [(0, 0, 0)] * (n + 1)
+        first = None
+        for k in range(n - 1, 0, -1):
+            scores[k] = scores[k + 1]
+            if k not in self.scores:
+                continue
+            chunk, depth, same = self.blocks[k]
+            take = _extraction(name, chunk, self._rest(chunk), self.fn, same)
+            if take is None:
+                continue
+            gain = cost(chunk, depth) - cost(take[1].items) - cost(take[0], depth)
+            saving, helpers, params = scores[self.end[k]]
+            score = (saving + gain, helpers - 1, params - len(take[1].args))
+            if score >= scores[k]:
+                scores[k], first = score, (chunk, take)
+        return first
+
     def best(self, name):
         """First maximum saving, testing blocks by decreasing depth contribution."""
         best, got, checked = (0, 0), None, []
@@ -464,11 +489,23 @@ class _Search:  # pylint: disable=too-many-instance-attributes
             site[i] = rebuild(parent[i], subs)
 
 
-def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-locals
-    """``([Piece], status variables)`` of function ``name`` (parameters ``args``, returning
-    ``ret``) and the functions extracted from it: while above :data:`THRESHOLD`, and for one
-    longer than :data:`SIZE` while one saves any, the block :meth:`_Search.best` picks becomes
-    ``NAME_xK`` and its call; each in turn."""
+def _price(result):
+    """Total complexity including exits, then helper and parameter counts."""
+    pieces, _ = result
+    return sum(cost(p.items) for p in pieces), len(pieces), sum(len(p.args) for p in pieces)
+
+
+def extracted(name, args, items, fn, ret=None):
+    """Compare complete greedy and disjoint-cut plans for a page of complex code."""
+    greedy = _extract(name, args, items, fn, ret, False)
+    if len(greedy[0]) == 1 or size(items) > SIZE:
+        return greedy
+    planned = _extract(name, args, items, fn, ret, True)
+    return min(greedy, planned, key=_price)
+
+
+# pylint: disable-next=too-many-locals,too-many-arguments,too-many-positional-arguments
+def _extract(name, args, items, fn, ret, plan):
     out, temps, k = [], set(), 0
     fn = fn._replace(void=ret is None, params=args, status=ret == STATUS)
     long = size(items) > SIZE
@@ -477,15 +514,16 @@ def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-loca
         if search is None:
             search = _Search(items, fn)
         k = next(j for j in count(k + 1) if f"{name}_x{j}" not in fn.taken)
-        best = search.best(f"{name}_x{k}")
+        choose = search.planned if plan and not search.shared else search.best
+        best = choose(f"{name}_x{k}")
         if best is None:
             break
         chunk, (site, piece, tmp) = best
         items = swap(items, chunk, site) if search.shared else search.cut(chunk, site)
         if search.shared:
             search = None
-        inner, more = extracted(
-            piece.name, piece.args, ending(piece.items, _ender(piece.ret)), fn, piece.ret
+        inner, more = _extract(
+            piece.name, piece.args, ending(piece.items, _ender(piece.ret)), fn, piece.ret, plan
         )
         out += inner
         temps |= more | ({tmp} - {None})

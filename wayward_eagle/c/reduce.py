@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import contextvars
 import copy
-import re
 from collections import Counter
 from functools import partial
 from typing import Callable, NamedTuple
@@ -20,14 +19,18 @@ from .consts import specialised
 from .derive import derivable, derived
 from .naming import named
 from .recut import recut as cut_again
-from .lockstep import lockstepped
+from .lockstep import advanced, lockstepped
+from .returns import selected
 from .extract import STATUS, At, Piece, call_sites, _extraction, _kinds, ending, extracted
 from .finish import finished
+from .flow import Analysis, without_dead_initializers
+from .halves import recovered
 from .fold import folded
 from .front import Opaque
+from .joins import redundant_elses
 from .listflow import Graph, unpassed
 from .outline import outlined
-from .printer import render_each
+from .source import BYTES, spliceable, spliced as splice_source
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
 from .stmt import (
@@ -356,12 +359,17 @@ def _switch(st, types):
     return out
 
 
-def _hoist(d, types):
-    """Local declaration ``d`` recorded in ``types``, as the assignment of its initializer."""
+def _movable(d):
+    """Reject declarations that cannot be lowered to assignments."""
     if d.name is None or isinstance(d.type, c_ast.FuncDecl):
         raise Unsupported("a local type or function declaration")
     if "static" in d.storage or "extern" in d.storage or isinstance(d.type, c_ast.ArrayDecl):
         raise Unsupported(f"{d.name} cannot move between functions")
+
+
+def _hoist(d, types):
+    """Record a movable local declaration and assign its initializer."""
+    _movable(d)
     tree = copy.deepcopy(d.type)
     if d.name in types and q.key(types[d.name]) != q.key(tree):
         raise Unsupported(f"{d.name} has two types")
@@ -588,6 +596,9 @@ def reduce_function(
     move. The arguments are as docs/c.md gives them (*Reducing*)."""
     context = (frozenset(noreturn), status, outer, carries)
     volatile = frozenset(volatile)
+    if outer is None:
+        declared = {n.name for n in q.walk(fd) if isinstance(n, c_ast.Decl)}
+        volatile |= q.names(fd.body) - declared
     token = LOOP_DECLS.set(loop_decls)
     try:
         with volatiles.scope(volatile | volatiles.declared(fd, outer, volatile)):
@@ -872,78 +883,23 @@ def prototypes(functions):
     return out
 
 
-def _arity(fd):
-    """The number of parameters of function definition ``fd``, None when it is variadic."""
-    params = fd.decl.type.args.params if fd.decl.type.args else []
-    if any(isinstance(x, c_ast.EllipsisParam) for x in params):
-        return None
-    return sum(not (isinstance(x, c_ast.Typename) and q.is_void(x.type)) for x in params)
-
-
-#: A preprocessor directive other than ``#line``: one a printed definition would lose.
-DIRECTIVE = re.compile(rb"^[ \t]*#[ \t]*(?!line\b|\d)\w", re.M)
-
-
-#: A macro definition, its name.
-MACRO = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.M)
-#: The error handler that keeps a file's bytes that are not UTF-8 through decoding and writing.
-BYTES = "surrogateescape"
-
-
-def _utf8(text):
+def _prepare(unit, fd, carries):
+    """Share flow queries on original nodes only, before declaration lowering."""
     try:
-        text.decode()
-    except UnicodeDecodeError:
-        return False
-    return True
-
-
-def _names(f):
-    """The identifiers definition ``f`` declares or names."""
-    return {n.name for n in q.walk(f) if isinstance(n, (c_ast.ID, c_ast.Decl)) and n.name}
-
-
-def _defined(unit):
-    """The names ``unit``'s file defines a macro of."""
-    return {m.decode() for m in MACRO.findall(unit.text)}
-
-
-def _span(unit, f, macros):
-    """``(begin, end)`` offsets of definition ``f``'s own text in ``unit``'s file: spelled
-    there in UTF-8, its begin, end and name outside macros, holding no directive but
-    ``#line``, its parameters of the types the function takes, naming nothing the file
-    defines a macro of (``macros``: printed, the name would expand); else None."""
-    info = unit.sema[f]
-    b, e, loc = info.begin, info.end, info.loc
-    if b is None or e is None or b.macro or e.macro or b.file != unit.path:
-        return None
-    if (loc is not None and loc.macro) or id(f) in unit.retyped:
-        return None
-    text = unit.text[b.offset : e.offset + e.toklen]
-    if DIRECTIVE.search(text) or not _utf8(text) or _names(f) & macros:
-        return None
-    return b.offset, e.offset + e.toklen
-
-
-def spliceable(unit):
-    """The ids of the function definitions of ``unit`` whose text a reduction may replace:
-    each with a :func:`_span` no other definition's overlaps, called with its number of
-    parameters (with a prototype an old-style definition would no longer take such calls,
-    nor promoted arguments)."""
-    macros = _defined(unit)
-    spans = {id(f): (*s, f) for f in unit.functions if (s := _span(unit, f, macros)) is not None}
-    calls = {}
-    for n in q.walk(unit.ast):
-        if isinstance(n, c_ast.FuncCall) and isinstance(n.name, c_ast.ID):
-            calls.setdefault(n.name.name, set()).add(len(n.args.exprs) if n.args else 0)
-    out = set()
-    for key, (lo, hi, f) in spans.items():
-        shared = any(lo < h and l < hi for k, (l, h, _) in spans.items() if k != key)
-        arity = _arity(f)
-        if shared or (arity is not None and calls.get(f.decl.name, {arity}) - {arity}):
-            continue
-        out.add(key)
-    return out
+        for decl in q.statements(fd.body):
+            if isinstance(decl, c_ast.Decl):
+                _movable(decl)
+    except Unsupported:
+        return fd
+    analysis = Analysis(unit, fd)
+    prepared = without_dead_initializers(analysis)
+    if carries:
+        prepared = recovered(analysis, prepared)
+    prepared = advanced(analysis, prepared)
+    choices = {
+        st: selected(unit, st) for st in q.statements(prepared.body) if isinstance(st, c_ast.If)
+    }
+    return q.replaced(prepared, choices.get) if any(choices.values()) else prepared
 
 
 def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
@@ -954,6 +910,7 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     if b"__LINE__" in unit.text:
         return unit.text.decode(errors=BYTES)
     noreturn = {s.name for s in unit.symbols.values() if s.noreturn}
+    noreturn -= {s.name for s in unit.symbols.values() if s.kind != "FunctionDecl"}
     taken = {s.name for s in unit.symbols.values() if s.function is None}
     made, defined = [], set()
     outer = declarators(unit)
@@ -961,8 +918,9 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     for f in unit.functions:
         if id(f) not in ok or functions is not None and f.decl.name not in functions:
             continue
+        prepared = _prepare(unit, f, carries)
         got = reduce_function(
-            f,
+            prepared,
             noreturn,
             status,
             taken - {f.decl.name},
@@ -973,21 +931,11 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
             loop_decls=unit.c99,
         )
         taken |= {g.decl.name for g in got}
-        if got == [f]:
+        if got == [prepared]:
+            made.extend((a, b, None) for a, b in redundant_elses(unit, f))
             continue
         got = [g for g in got if not (is_helper(g) and g.decl.name in defined)]
         defined.update(g.decl.name for g in got if is_helper(g))
         info = unit.sema[f]
         made.append((info.begin.offset, info.end.offset + info.end.toklen, prototypes(got) + got))
-    return _spliced(unit, made)
-
-
-def _spliced(unit, made):
-    """``unit``'s text with the declarations of each ``(begin, end, declarations)`` of ``made``,
-    rendered, in place of its bytes from ``begin`` to ``end``."""
-    out, at = [], 0
-    texts = render_each([nodes for _, _, nodes in made], unit.macros)
-    for (begin, end, _), text in zip(made, texts):
-        out += [unit.text[at:begin].decode(errors=BYTES), text]
-        at = end
-    return "".join(out) + unit.text[at:].decode(errors=BYTES)
+    return splice_source(unit, made)

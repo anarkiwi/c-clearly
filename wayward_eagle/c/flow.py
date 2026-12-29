@@ -4,6 +4,7 @@ bit-vector worklist solver, and over a unit's function the analyses of its own v
 
 from __future__ import annotations
 
+import copy
 import functools
 import operator
 from collections import deque
@@ -370,14 +371,20 @@ class Flow:  # pylint: disable=too-many-instance-attributes
         self.copyable = copyable or self._same_type
         self.own = self._owned(unit.sema[fd].ref)
         self.cfg = build(fd.body, lambda call: getattr(unit.symbol(call), "noreturn", False))
-        self.facts = [self._facts(n) for n in self.cfg.nodes]
+        self.facts, self.uses = [], {}
         self.defs = [
             Def(self.cfg.entry, unit.sema[p].ref, None, True, None)
             for p in parameters(fd)
             if p in unit.sema and unit.sema[p].ref in self.own
         ]
         for x, n in enumerate(self.cfg.nodes):
-            self.defs += self._defs(x, n)
+            node = self._evaluated(n)
+            stores = self._stores(node) if node is not None else []
+            reads = self._occurrences(node)
+            for ids in reads.values():
+                self.uses.update(dict.fromkeys(ids, x))
+            self.facts.append(self._facts(node, stores, frozenset(reads)))
+            self.defs += self._defs(x, node, stores)
         self.mask = {}
         for i, d in enumerate(self.defs):
             self.mask[d.var] = self.mask.get(d.var, 0) | 1 << i
@@ -388,7 +395,7 @@ class Flow:  # pylint: disable=too-many-instance-attributes
         for n in q.walk(self.fd):
             if isinstance(n, c_ast.UnaryOp) and n.op == "&":
                 banned.update(root(self.unit, n.expr) or ())
-            elif isinstance(n, Opaque):
+            elif isinstance(n, (Opaque, c_ast.ArrayDecl)):
                 banned.update(unit.sema[x].ref for x in q.walk(n) if x in unit.sema)
         return frozenset(
             sym.id
@@ -398,7 +405,8 @@ class Flow:  # pylint: disable=too-many-instance-attributes
             and sym.storage not in ("static", "extern")
             and sym.id not in banned
             and "[" not in sym.type.canon
-            and "volatile" not in unit.qualifiers(sym.type)
+            and "volatile" not in sym.type.canon.split()
+            and "_Atomic" not in sym.type.canon
         )
 
     def _ref(self, n):
@@ -414,6 +422,8 @@ class Flow:  # pylint: disable=too-many-instance-attributes
         """``[(id or None, node, must)]`` of each store in ``n``: the variable stored to (None
         through a pointer), whether every evaluation of ``n`` stores all of it."""
         out = [] if out is None else out
+        if isinstance(n, c_ast.UnaryOp) and n.op in UNEVALUATED:
+            return out
         if isinstance(n, c_ast.Decl) and n.name:
             out.append((self._ref(n), n, not maybe))
         lhs = q.stored(n)
@@ -430,23 +440,18 @@ class Flow:  # pylint: disable=too-many-instance-attributes
             self._stores(k, m, out)
         return out
 
-    def _reads(self, n):
-        """Owned variables node ``n`` reads (an assignment's target is not read)."""
-        return frozenset(self._occurrences(n))
-
     def _occurrences(self, n):
         """``{id: [ID node]}`` of each owned variable node ``n`` reads, where it reads it."""
-        if n is None:
-            return {}
-        skip = {
-            id(x.lvalue)
-            for x in q.walk(n)
-            if isinstance(x, c_ast.Assignment) and x.op == "=" and isinstance(x.lvalue, c_ast.ID)
-        }
-        out = {}
-        for x in q.walk(n, q.TYPES):
-            if isinstance(x, c_ast.ID) and id(x) not in skip and (r := self._ref(x)) in self.own:
-                out.setdefault(r, []).append(x)
+        out, todo = {}, [] if n is None else [n]
+        while todo:
+            x = todo.pop()
+            if isinstance(x, c_ast.ID):
+                if (r := self._ref(x)) in self.own:
+                    out.setdefault(r, []).append(x)
+            elif isinstance(x, c_ast.Assignment) and x.op == "=" and isinstance(x.lvalue, c_ast.ID):
+                todo.append(x.rvalue)
+            elif not (isinstance(x, c_ast.UnaryOp) and x.op in UNEVALUATED):
+                todo.extend(k for k in reversed(q.kids(x)) if not isinstance(k, q.TYPES))
         return out
 
     @staticmethod
@@ -454,23 +459,20 @@ class Flow:  # pylint: disable=too-many-instance-attributes
         """The node a vertex evaluates: a ``return``'s value, None for a join."""
         return n.expr if isinstance(n, c_ast.Return) else n
 
-    def _facts(self, n):
-        n = self._evaluated(n)
+    def _facts(self, n, stores, reads):
         if n is None:
             return Facts(NOTHING, NOTHING, NOTHING, False, False)
-        stores, reads = self._stores(n), self._reads(n)
         names = frozenset(r for r, _, _ in stores if r is not None)
-        calls = any(self.effect(c) for c in q.calls(n))
-        clobber = isinstance(n, Opaque) or calls or any(r is None for r, _, _ in stores)
+        calls = any(
+            isinstance(x, Opaque) or (isinstance(x, c_ast.FuncCall) and self.effect(x))
+            for x in q.walk(n)
+        )
+        clobber = calls or any(r is None for r, _, _ in stores)
         top = len(stores) == 1 and stores[0][1] is n
         return Facts(reads, NOTHING if top else reads & names, names, clobber, top and not calls)
 
-    def _defs(self, x, n):
+    def _defs(self, x, n, stores):
         """The definitions of owned variables vertex ``x`` (evaluating ``n``) makes."""
-        n = self._evaluated(n)
-        if n is None:
-            return []
-        stores = self._stores(n)
         return [
             Def(x, r, node, must, self._copy(node) if len(stores) == 1 and node is n else None)
             for r, node, must in stores
@@ -493,7 +495,11 @@ class Flow:  # pylint: disable=too-many-instance-attributes
         other = self.unit.symbol(rhs) if isinstance(rhs, c_ast.ID) else None
         if other is None or other.kind == "EnumConstantDecl":
             return ("const", q.key(rhs, self.unit))
-        if other.id == sym.id or "volatile" in self.unit.qualifiers(other.type):
+        if (
+            other.id == sym.id
+            or "volatile" in other.type.canon.split()
+            or "_Atomic" in other.type.canon
+        ):
             return None
         return ("var", other.id)
 
@@ -517,7 +523,92 @@ class Flow:  # pylint: disable=too-many-instance-attributes
 
     def reaching(self):
         """Each vertex's reaching definitions (bit sets over :attr:`defs`) where it begins."""
-        return self._solved(*self._defining(lambda _i, _d: True))[0]
+        return self._reaching
+
+    @functools.cached_property
+    def _reaching(self):
+        return self._solved(*self._transfers)[0]
+
+    @functools.cached_property
+    def _transfers(self):
+        return self._defining(lambda _i, _d: True)
+
+    def reaching_bits(self, x, var):
+        """Definition bits for reads of symbol ``var`` at vertex ``x``."""
+        reach = self.reaching()[x]
+        if var in self.facts[x].late:
+            reach |= self._transfers[0][x]
+        return reach & self.mask.get(var, 0)
+
+    def definitions(self, use):
+        """Possible definitions of an owned ID read, including stores unordered with it."""
+        x = self.uses.get(use)
+        if x not in self.cfg.reachable:
+            return ()
+        return tuple(self.defs[i] for i in bits(self.reaching_bits(x, self._ref(use))))
+
+    def source(self, use):
+        """The single reaching definition, excluding bare declarations and uncertain stores."""
+        ds = self.definitions(use)
+        if (
+            len(ds) == 1
+            and ds[0].must
+            and (ds[0].node is None or _assigns(ds[0]))
+            and self._definite[self.uses[use]] & self.mask[ds[0].var]
+        ):
+            return ds[0]
+        return None
+
+    @functools.cached_property
+    def _definite(self):
+        return self._solved(*self._transfers, (1 << len(self.defs)) - 1)[0]
+
+    @functools.cached_property
+    def _copies(self):
+        pairs = self.pairs()
+        return pairs, *self.available(pairs)
+
+    def _copy_at(self, x, var):
+        pairs, avail, kill = self._copies
+        reach = self.reaching_bits(x, var)
+        if not reach or var in self.facts[x].late:
+            return None
+        key = self.defs[(reach & -reach).bit_length() - 1].copy
+        if key is None:
+            return None
+        bit = 1 << pairs[var, key]
+        if avail[x] & bit and (self.facts[x].ordered or not kill[x] & bit):
+            return key
+        return None
+
+    def copy_at(self, use):
+        """Copy key available on every path to this ID, including agreeing branches."""
+        x = self.uses.get(use)
+        return None if x not in self.cfg.reachable else self._copy_at(x, self._ref(use))
+
+    def _chain(self, x, var):
+        seen = set()
+        while var in self.own and var not in seen:
+            seen.add(var)
+            key = self._copy_at(x, var)
+            if key is None or key[0] != "var":
+                break
+            var = key[1]
+        return seen
+
+    def same_value(self, a, b):
+        """Whether two owned integer IDs at one vertex share a stable copy source."""
+        x = self.uses.get(a)
+        if x not in self.cfg.reachable or self.uses.get(b) != x:
+            return False
+        left, right = self._ref(a), self._ref(b)
+        typ = self.unit.symbols[left].type.canon
+        return (
+            typ == self.unit.symbols[right].type.canon
+            and ints.named(typ.split(), 32) is not None
+            and not {left, right} & self.facts[x].late
+            and (left == right or bool(self._chain(x, left) & self._chain(x, right)))
+        )
 
     def pairs(self):
         """``{(variable id, source key): bit}`` of every copy :attr:`defs` makes."""
@@ -567,9 +658,8 @@ class Flow:  # pylint: disable=too-many-instance-attributes
         """``[(def, [vertex])]`` of each copy whose variable its source could replace at every
         use it reaches (and it reaches one): no other definition reaches the use, the copy
         is available there, and the vertex reads the variable before it changes the copy."""
-        pairs = self.pairs()
+        pairs, avail, kill = self._copies
         rd = self.reaching()
-        avail, kill = self.available(pairs)
         uses, bad = {}, set()
         for x in self.cfg.order:
             f = self.facts[x]
@@ -620,18 +710,15 @@ class Flow:  # pylint: disable=too-many-instance-attributes
 
     def temporary_parts(self):
         """Yield the reaching uses and merge evidence behind each temporary's reason."""
-        rd = self.reaching()
         users, merged = [[] for _ in self.defs], set()
-        for x in self.cfg.order:
-            for v, ids in self._occurrences(self._evaluated(self.cfg.nodes[x])).items():
-                reach = rd[x] & self.mask.get(v, 0)
+        for u, x in self.uses.items():
+            if x in self.cfg.reachable:
+                reach = self.reaching_bits(x, self._ref(u))
                 for i in bits(reach):
-                    users[i].extend((x, u) for u in ids)
+                    users[i].append((x, u))
                     if reach != 1 << i:
                         merged.add(i)
-        bit = _Locations(self.own)
-        value = [bit.mask(*self._value(d)) if _assigns(d) else (0, 0) for d in self.defs]
-        dirty, checks = self._dirty(rd, value, bit), self._checks()
+        checks = self._checks()
 
         def reason(i):
             got = users[i]
@@ -639,7 +726,7 @@ class Flow:  # pylint: disable=too-many-instance-attributes
                 return "unused"
             if all(x in checks for x, _ in got):
                 return "check-only"
-            if any(dirty[x] >> i & 1 or self._clash(x, u, value[i], bit) for x, u in got):
+            if any(self._clobbered(i, x, u) for x, u in got):
                 return "clobbered"
             if i in merged:
                 return "merged"
@@ -648,6 +735,25 @@ class Flow:  # pylint: disable=too-many-instance-attributes
         for i, d in enumerate(self.defs):
             if _assigns(d):
                 yield TemporaryPart(d, reason(i), tuple(users[i]), i in merged)
+
+    @functools.cached_property
+    def _conflicts(self):
+        bit = _Locations(self.own)
+        value = [bit.mask(*self._value(d)) if _assigns(d) else (0, 0) for d in self.defs]
+        return self._dirty(self.reaching(), value, bit), value, bit
+
+    def _clobbered(self, i, x, use):
+        dirty, value, bit = self._conflicts
+        return bool(dirty[x] >> i & 1 or self._clash(x, use, value[i], bit))
+
+    def clobbered(self, definition, use):
+        """Whether a reaching value may conflict with effects on the way to this read."""
+        x = self.uses.get(use)
+        if x in self.cfg.reachable:
+            for i in bits(self.reaching_bits(x, self._ref(use))):
+                if self.defs[i] == definition:
+                    return self._clobbered(i, x, use)
+        return True
 
     def _value(self, d):
         """``(reads, writes)`` of definition ``d``'s value, its own store aside."""
@@ -764,3 +870,50 @@ def bare(canon):
     for qual in ("const ", "volatile "):
         canon = canon.replace(qual, "")
     return canon
+
+
+class Analysis:  # pylint: disable=too-few-public-methods
+    """Lazy dataflow shared by source-level rewrites of the original function."""
+
+    def __init__(self, unit, fd):
+        self.unit, self.fd = unit, fd
+
+    @functools.cached_property
+    def flow(self):
+        """Build a single graph when a rewrite needs semantic evidence."""
+        return Flow(self.unit, self.fd)
+
+
+def _discardable(unit, decl):
+    if not isinstance(decl, c_ast.Decl) or not isinstance(decl.init, (c_ast.ID, c_ast.Constant)):
+        return False
+    sym, rhs = unit.symbol(decl), unit.info(decl.init)
+    if not sym or sym.attrs or not rhs or not rhs.type or decl.storage:
+        return False
+    if isinstance(decl.init, c_ast.ID):
+        source = unit.symbol(decl.init)
+        if source is None or source.kind != "ParmVarDecl":
+            return False
+    if any(loc is None or loc.macro for node in (decl, decl.init) for loc in unit.range(node)):
+        return False
+    return ints.named(sym.type.canon.split(), 32) is not None and sym.type.canon == rhs.type.canon
+
+
+def without_dead_initializers(analysis):
+    """Remove plain integer initializers that reach no read, preserving the declaration."""
+    unit, fd = analysis.unit, analysis.fd
+    candidates = {d for d in q.statements(fd.body) if _discardable(unit, d)}
+    if not candidates or any(isinstance(n, Opaque) for n in q.walk(fd.body)):
+        return fd
+    flow = analysis.flow
+    used = 0
+    for x in flow.cfg.order:
+        for var in flow.facts[x].reads:
+            used |= flow.reaching_bits(x, var)
+    changes = {}
+    for i, d in enumerate(flow.defs):
+        if d.node in candidates and not used >> i & 1:
+            decl = copy.copy(d.node)
+            decl.init = None
+            changes[d.node] = decl
+    return q.replaced(fd, changes.get) if changes else fd

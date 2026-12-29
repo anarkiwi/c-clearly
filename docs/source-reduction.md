@@ -1,0 +1,161 @@
+# Source-derived reduction
+
+## Architecture and API
+
+At ae29c31 the front end imported Clang's JSON into pycparser nodes with a
+side table keyed by node identity. The census had a declaration-based CFG
+and bit-vector solver. The reducer normalized declarations into assignments,
+then used its own statement lists, liveness graph and incremental greedy
+extractor. This distinction matters because normalized nodes lack Clang
+identities. The new analyses run before normalization and share one lazy
+`flow.Analysis` per original function.
+
+For generated C, emit a complete translation unit including declarations.
+`load_source` takes text or bytes, uses Clang's standard input (`__FILE__`
+is `"<stdin>"`) and accepts the same include paths, flags and target as
+`load`. Supply the include directory for quoted headers. Use `load(path)`
+when the filename itself matters.
+
+```python
+from wayward_eagle import c
+
+unit = c.load_source("int f(int x) { if (x) return 7; else return 3; }",
+                     args=["-std=c11"], target=c.HOST)
+print(c.reduce_unit(unit))
+```
+
+`reduce_unit` derives file-scope declarators, reserved names, nonreturning
+functions, volatile types and language mode from the unit. A name also
+declared as an object cannot be assumed to denote a nonreturning function.
+The low-level `reduce_function` signature remains for callers that already
+build ASTs. Its `outer` affects conversions and memory reasoning,
+`noreturn` affects reachability, and `volatile` prevents elimination and
+movement of accesses. Omitting `outer` treats unresolved variable names
+as possibly volatile. A bare function lacks the unit's use-site proofs.
+Migrate by passing the complete generated translation unit through the
+example above. No metadata or separate proof input is needed.
+
+Treat loaded nodes as immutable. The unit owns source bytes, ranges, symbols
+and implicit conversions. The volatile index is weakly keyed by unit.
+`Flow.definitions(use)`, `source(use)`, `copy_at(use)`, `same_value(a,b)`
+and `clobbered(definition,use)` refer to original ID occurrences. Their CFG
+and lazy worklist results expire with the analysis. A synthetic node has no
+Clang facts. Rewrites copy changed paths and reuse untouched nodes. Reparse
+the rendered text for a new round of source analysis. Extraction updates
+the contracted graph and ancestor scores on each cut and rebuilds for shared
+subtrees.
+
+## Limits
+
+* A top-level automatic integer initializer can disappear if it is a
+  matching literal or parameter and reaches no read on any path. Calls,
+  address escapes, uncertain effects, conditional overwrites and volatile
+  accesses restrict these proofs.
+* With carries enabled, an unsigned short split into two bytes and joined
+  again can become its promoted value. Stable copies may agree at a branch.
+  Adjacent in-bounds array reads and distinct fields of one record can lose
+  redundant byte conversions. Both loads remain, with their original order
+  and shifts. No layout or alignment assumption is needed. A final record
+  call can be returned directly or projected once. Unsupported initializer
+  lists keep their original spelling.
+* A direct choice between two plain int returns can become a conditional
+  expression. An immediately advanced private pointer can use postfix
+  increment at its load. A peek alone stays a peek.
+* When full normalization fails, a literal `else` between braced blocks
+  can be erased after a direct jump in a compound statement. The edit
+  retains both scopes. Directives, intervening comments and macro-spelled
+  boundary tokens prevent the edit.
+* For complex functions within the existing page-size limit, preorder
+  subtree intervals permit exact disjoint selection. At each index compare
+  skipping it with taking its saving plus the optimum past its subtree.
+  Exit dispatch costs count at call-site depth. The table uses linear
+  space and linear time after scoring candidates. Recompute after a cut.
+  Compare the completed plan with greedy by total statement complexity,
+  helper count and parameter count in that order. This optimizes a fixed
+  candidate set, with no global optimality guarantee across rewrites.
+  Long bodies and shared statement lists keep incremental greedy search.
+
+## Paired evaluation
+
+Use `tools/reduction_metrics.py` with the same file order and include paths
+on both revisions. The file index names the output directory. Each contains
+both C inputs and GCC objects. `metrics.json` records every outcome, the
+worker's peak RSS through reduction (KiB), elapsed load and reduction
+seconds separately, and per-function clang-tidy scores, spans and goto
+counts. GCC uses GNU C11 at -O1 for both objects. The score includes every
+helper. A compiler or scoring failure fails the command after recording
+the failing stage.
+
+The paired run uses ae29c31 as the old reducer. There were 82 successful
+pairs, including all 50 Csmith programs for static scoring. Each cell
+lists original, old reduction and new reduction in that order.
+
+| Corpus | Sum | Maximum | Above 25 | Functions | Gotos | Lines | Object bytes |
+|---|---|---|---|---|---|---|---|
+| Csmith 1–50 | 18061 / 17382 / 17084 | 376 / 376 / 360 | 129 / 100 / 97 | 306 / 659 / 661 | 82 / 82 / 82 | 40347 / 41736 / 41662 | 925904 / 925864 / 925864 |
+| 30 fuzz fixtures | 405 / 329 / 329 | 20 / 16 / 16 | 0 / 0 / 0 | 188 / 188 / 188 | 0 / 0 / 0 | 2200 / 2266 / 2078 | 78944 / 78904 / 78904 |
+| cJSON.c | 640 / 638 / 638 | 42 / 42 / 42 | 7 / 7 / 7 | 113 / 114 / 114 | 43 / 43 / 43 | 3206 / 2876 / 2846 | 34704 / 34720 / 34720 |
+| zpipe.c | 67 / 66 / 66 | 30 / 30 / 30 | 1 / 1 / 1 | 4 / 4 / 4 | 0 / 0 / 0 | 206 / 205 / 203 | 6840 / 6840 / 6832 |
+
+On the issue's 48 terminating seeds the sum was 17071 / 16449 / 16158,
+with 121 / 94 / 91 above 25. Against the old reducer 36 file totals
+improved, none increased, and seed 2 improved most (66 points).
+Seeds 12 and 23 each gained one helper. Seed 37's `func_35` retains
+local arrays and shadowing so full extraction stays disabled. Braced exit
+edits lowered it from 376 to 360. A separate loop regression with three
+nested branches yielded 43 summed points with disjoint selection alone
+and 38 with greedy. The completed-plan comparison retained greedy.
+
+Csmith 2.3.0 checksum and volatile runs used seeds 1–50 and held-out
+70001–70010. The original timed out at ten seconds on 41, 49, 70003
+and 70008. All other 56 checksums matched. Volatile instrumentation
+selected no local on 5, 13, 17, 18, 21, 33, 34, 70002 and 70005.
+All 47 remaining traces matched. The IOCCC differential probe covered
+1984–1986 at the tool's pinned revision. Both reducers gave 11 matches
+(21 probes), seven untestable entries and no differences or build failures.
+Complexity rose from 166 to 168 with both reducers, one point each for
+1985/applin and 1986/hague. The cJSON sample driver's stdout matched.
+zpipe compressed the cJSON source identically and both builds decompressed
+it byte for byte. The fuzz fixtures were compiled and scored only.
+
+### Performance
+
+With four workers per revision running concurrently on a shared host,
+summed reduction time across the 82 files rose from 24.32 to 28.49 seconds.
+Loading took 113.02 and 119.07 summed seconds respectively. Peak worker RSS
+was 319488 and 318076 KiB. End-to-end wall times including compilation and
+scoring were 137 and 139 seconds. These are single runs under contention.
+The baseline profile showed repeated AST walks and store discovery. The
+walker now iterates children directly, flow facts share one store traversal,
+and source passes avoid constructing flow for immovable top-level arrays.
+The new analyses and second extraction plan still add work.
+
+### Reproduction
+
+Run from the repository root in the development environment with GCC,
+Csmith headers, zlib development files and the pinned Python dependencies.
+Keep third-party inputs under the ignored `out/` directory.
+
+```sh
+mkdir -p out/corpus out/hand
+git clone https://github.com/DaveGamble/cJSON out/hand/json
+git -C out/hand/json checkout 6d9f2443ab071f86e5d9b43025a40929ec41c46c
+git clone https://github.com/madler/zlib out/hand/zlib
+git -C out/hand/zlib checkout 3a4e51569cbdf19726935cd308e69d395d051935
+for i in $(seq 1 50); do
+  csmith --seed "$i" --max-funcs 6 --max-block-depth 4 -o "out/corpus/seed$i.c"
+done
+python tools/reduction_metrics.py -j 4 --out out/new -I /usr/include/csmith \
+  -I tests/fixtures/fuzz out/corpus/*.c tests/fixtures/fuzz/*.c \
+  out/hand/json/cJSON.c out/hand/zlib/examples/zpipe.c
+python tools/perf.py reduce --profile -I /usr/include/csmith -I tests/fixtures/fuzz \
+  out/corpus/*.c tests/fixtures/fuzz/*.c
+python tools/csmith_check.py --seeds 1:51,70001:70011
+python tools/csmith_check.py --seeds 1:51,70001:70011 --volatile --out out/volatile
+python tools/ioccc_score.py --only '198[4-6]/*'
+```
+
+For the old reducer, run the same metrics command with
+`PYTHONPATH` set to an ae29c31 checkout and a distinct output directory.
+Run differential probes in the [Csmith container](csmith.md) with
+[IOCCC sources cached](ioccc.md) and networking disabled.

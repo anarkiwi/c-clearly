@@ -42,7 +42,7 @@ def walk(n, stop=()):
     while todo:
         c = todo.pop()
         yield c
-        got = kids(c) if isinstance(c, c_ast.Goto) else [k for _, k in c.children()]
+        got = kids(c) if isinstance(c, c_ast.Goto) else list(c)
         if stop:
             got = [k for k in got if not isinstance(k, stop)]
         got.reverse()
@@ -409,3 +409,14 @@ def _branches(n, nest, ancestors):
         yield CognitivePart(n.iffalse, "else", 1, nested)
         if not isinstance(n.iffalse, c_ast.Goto):
             yield from _parts(n.iffalse, nest + 1, None, nested)
+
+
+def outside_macros(unit, expr):
+    """All tokens of the matched expressions must be spelled outside expansions."""
+    return all(
+        not loc.macro
+        for n in walk(expr)
+        if (info := unit.info(n))
+        for loc in (info.begin, info.end)
+        if loc
+    )

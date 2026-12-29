@@ -8,6 +8,7 @@ import copy
 
 from pycparser import c_ast
 
+from . import query as q
 from . import volatiles
 from .argue import same_type
 from .ints import MODELS, literal, type_of
@@ -84,3 +85,18 @@ def _arm(items, v, ending):
     None."""
     got = _into(items[-1], v, ending) if items else None
     return None if got is None else [*items[:-1], *got]
+
+
+def selected(unit, st):
+    """A single conditional return where neither arm undergoes arithmetic conversion."""
+    arms = [q.statements(a) for a in (st.iftrue, st.iffalse)]
+    if not all(len(a) == 1 and isinstance(a[0], c_ast.Return) for a in arms):
+        return None
+    values = [a[0].expr for a in arms]
+    if not all(isinstance(e, (c_ast.Constant, c_ast.ID)) for e in values):
+        return None
+    if not all((info := unit.info(e)) and info.type and info.type.canon == "int" for e in values):
+        return None
+    if not q.outside_macros(unit, st):
+        return None
+    return c_ast.Return(c_ast.TernaryOp(st.cond, *values), st.coord)

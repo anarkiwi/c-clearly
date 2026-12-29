@@ -23,7 +23,10 @@ def tidy_scores(path, flags):
     """``{function: score}`` clang-tidy gives, its score read from each message's end."""
     run = census.Tidy(path, flags)
     out = {}
-    for d in run.wait():
+    diagnostics = run.wait()
+    if run.returncode:
+        raise RuntimeError(run.stderr)
+    for d in diagnostics:
         msg = d["DiagnosticMessage"]["Message"]
         if d["DiagnosticName"] == "readability-function-cognitive-complexity":
             name = msg.split("'")[1]

@@ -60,3 +60,22 @@ def whole_definition(text, name, first, last):
         return False
     opened = head.group(0).count(b"(")
     return re.fullmatch(rb"(\s*\))*\s*", rest) is not None and rest.count(b")") == opened
+
+
+def deepest(label):
+    """The innermost label of a chain ``case 1: case 2: ...``."""
+    while label.stmts and isinstance(label.stmts[-1], (c_ast.Case, c_ast.Default)):
+        label = label.stmts[-1]
+    return label
+
+
+def unchain(st):
+    """``case 1: case 2: s`` as pycparser holds it: ``Case(1, [])``, ``Case(2, [s])``."""
+    out = []
+    while isinstance(st, (c_ast.Case, c_ast.Default)):
+        out.append(st)
+        if len(st.stmts) == 1 and isinstance(st.stmts[0], (c_ast.Case, c_ast.Default)):
+            st.stmts, st = [], st.stmts[0]
+        else:
+            break
+    return out or [st]

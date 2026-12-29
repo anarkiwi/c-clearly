@@ -142,6 +142,8 @@ formatter alone. `printer.render_each(groups, macros=None)` is `render` of each 
 
 ## Reducing
 
+See [source-derived reduction](source-reduction.md) for generated C input, API migration, use-site queries and cache lifetimes.
+
 `reduce_function(fd, noreturn=frozenset(), status=None, taken=frozenset(), outer=None, *,
 carries=True, recut=True, name=None, volatile=frozenset(), loop_decls=True)` rewrites a `FuncDef` ([rewrites](rewrites.md)) into `[FuncDef]`: the definitions of the
 [helpers](rewrites.md#finishing) its pieces call first, the pieces (`static`) next and `fd`'s own last; `noreturn` names functions that never return, `status` is the type tree
