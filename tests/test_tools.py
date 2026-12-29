@@ -48,6 +48,8 @@ def test_reduction_metrics(tmp_path, monkeypatch):
     src.write_text("int f(int n){if(n)goto done;return 1;done:return 0;}", encoding="utf-8")
     row = report.measure((src, tmp_path / "result", [], 60))
     assert row["outcome"] == "ok"
+    assert row["stable"] and row["lost_comments"] == 0
+    assert row["added"] and row["removed"]
     assert row["before"]["gotos"] == 1
     assert row["before"]["functions"]["f"]["complexity"] > 0
     assert row["after"]["object_bytes"] > 0 and row["peak_kib"] > 0

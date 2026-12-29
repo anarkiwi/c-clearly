@@ -166,23 +166,37 @@ several `reduce_function` calls joined into one file, and `declarators(unit)` a 
 `reduce_unit(unit, status=None, functions=None, carries=True, recut=True)` returns the file's text with each function
 (or each named in `functions`) replaced by its pieces and their prototypes, the rest as
 written, `outer` the unit's declarators and `volatile` what clang's types say of each function's variables (`volatiles.unit_names`).
-A file whose text expands `__LINE__` is returned as written: reprinting a function moves the
+A file whose text contains `__LINE__` or `__COUNTER__` is returned as written: reprinting a function moves the
 lines after it, and so the values `__LINE__` takes.
 A unit parsed with a standard before C99 (`Unit.c99` false: `-ansi`, `-std=c89`, `-std=gnu90`, ...) is
 reduced with `loop_decls=False`: no `for` declares its counter.
-Only a definition `spliceable(unit)` holds is replaced: one spelled in the file in UTF-8,
-its begin, end and name outside macros, holding no preprocessor directive but `#line`,
-naming nothing the file defines a macro of, not retyped, overlapping no other definition,
-and called nowhere with another number of arguments. The file's other bytes come back as
-written, those that are not UTF-8 held with the `BYTES` error handler, which writers of the
-text use too.
+The original signature stays in place. Eligible definitions get a new body and
+any helper declarations immediately before the definition. Whole-body rendering
+requires literal source boundaries, compatible parameters and calls, and a
+UTF-8 body free of comments, directives, line continuations and detected
+function-like macro expansions. Other functions can still receive
+[local edits](source-reduction.md#limits) within literal blocks. Unchanged source
+bytes use the `surrogateescape` error handler.
+
+Clang checks changed files with the original path, target and `unit.flags`.
+Linux file remapping keeps relative includes working without writing the input.
+On rejection, the reducer bisects groups of function edits and keeps only
+combinations that pass. This checks syntax and types for the selected build
+configuration. Use differential tests to check behavior.
+
 `reduce_function` leaves a function as written when a local hides another meaning of its
 name (a global it also reads, an outer local or a parameter), or when it holds a construct
 `c_ast` has no node for that a macro spells.
 
 ```
 wayward-eagle reduce FILE.c [-o OUT.c] [-I DIR] [--status-type T] [--no-carries] [--no-recut]
+wayward-eagle reduce FILE.c... --out-dir DIR [-j JOBS] [-I DIR]
 ```
+
+Batch workers reuse the type cache. Give each input a unique basename and a
+separate output directory. To share a parsed host file between analyses, pass
+the result of `c.load(path, args=flags)` to both `census.Unit(unit)` and
+`c.reduce_unit(unit)`.
 
 Modules the reducer is built from, each over bare `c_ast`:
 
@@ -204,7 +218,7 @@ Modules the reducer is built from, each over bare `c_ast`:
 | `wayward_eagle.c.naming` | pieces renamed by the caller's `name` callback |
 | `wayward_eagle.c.extract` | blocks cut into functions of their own while a function is too complex or too long (`extracted`, `Piece`), and ends left by one arm first (`ending`) |
 | `wayward_eagle.c.consts` | constant arguments of pieces substituted, inlined or specialised per value (`specialised`) |
-| `wayward_eagle.c.recut` | reduced functions left with top-level labels cut again (`recut`) |
+| `wayward_eagle.c.recut` | revisit labelled and high-complexity functions (`recut`) |
 | `wayward_eagle.c.lockstep` | counters a `for` steps in lockstep folded into one (`lockstepped`) |
 | `wayward_eagle.c.sink`, `wayward_eagle.c.joins`, `wayward_eagle.c.retarget`, `wayward_eagle.c.outline` | forward gotos as structure: tails sunk onto the paths falling to a label (`sunk`), gotos by their reaching condition (`rejoined`), gotos moved before a copy that already holds (`retargeted`), tails outlined into a function (`outlined`) |
 | `wayward_eagle.c.argue`, `wayward_eagle.c.returns`, `wayward_eagle.c.shifts` | stores folded into the tail call after them (`argued`), a value stored in every arm returned from each (`returned`), byte sign tests' shifts as `asr8` and its definition (`shifted`, `HELPERS`) |

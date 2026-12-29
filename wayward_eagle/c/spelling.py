@@ -4,9 +4,10 @@ language standard, and a parameter list's types."""
 from __future__ import annotations
 
 import copy
+import functools
 import re
 
-from pycparser import c_ast, c_generator
+from pycparser import c_ast, c_generator, c_parser
 
 from . import query as q
 
@@ -79,3 +80,47 @@ def unchain(st):
         else:
             break
     return out or [st]
+
+
+CALL = re.compile(rb"\s*\(")
+
+_LEXEMES = re.compile(
+    rb""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?P<comment>/\*.*?\*/|//[^\n]*)""", re.S
+)
+
+
+def comments(data):
+    """Comment spans outside string and character literals."""
+    if b"/*" in data or b"//" in data:
+        for match in _LEXEMES.finditer(data):
+            if match.lastgroup:
+                yield match
+
+
+def attribute(name, begin, end, texts):
+    """A GNU attribute with the arguments between Clang's spelling locations."""
+    args = None
+    if begin and end and begin.file == end.file and begin.file in texts:
+        suffix = texts[begin.file][begin.offset + begin.toklen : end.offset + end.toklen].strip()
+        if suffix.startswith(b"(") and suffix.endswith(b")"):
+            args = suffix[1:-1].decode(errors="replace")
+    return c_ast.Attribute(name, None, args)
+
+
+@functools.cache
+def _parser():
+    return c_parser.CParser()
+
+
+@functools.lru_cache
+def parsed_type(spelling, typedefs):
+    """Read-only type tree keyed by the typedef names used in this spelling."""
+    heads = "".join(f"typedef int {t};\n" for t in typedefs)
+    try:
+        ast = _parser().parse(f"{heads}void __t(void) {{ sizeof({spelling}); }}")
+        got = ast.ext[-1].body.block_items[0].expr
+    except c_parser.ParseError:
+        got = None
+    if isinstance(got, c_ast.Typename):
+        return got.type
+    return c_ast.TypeDecl(None, [], None, c_ast.IdentifierType([spelling]))

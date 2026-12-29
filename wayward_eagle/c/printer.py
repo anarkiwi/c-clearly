@@ -145,7 +145,10 @@ def format_c(source, style=STYLE):
 
 def _unformatted(nodes, macros, lines):
     gen = Generator(macros, lines)
-    return "\n".join(gen.visit(n) + ("" if isinstance(n, c_ast.FuncDef) else ";") for n in nodes)
+    return "\n".join(
+        gen.visit(n) + ("" if isinstance(n, (c_ast.FuncDef, c_ast.Compound)) else ";")
+        for n in nodes
+    )
 
 
 def render(nodes, macros=None, lines=None, style=STYLE):

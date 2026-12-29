@@ -1,11 +1,17 @@
 """Source ranges safe to replace and rendering of edits against original byte offsets."""
 
+import os
 import re
+import subprocess
+from bisect import bisect_left
+from itertools import chain
 
 from pycparser import c_ast
 
 from . import query as q
 from .printer import render_each
+from .front import command
+from .spelling import CALL, comments
 
 
 def _arity(fd):
@@ -56,7 +62,13 @@ def _span(unit, f, macros):
     if (loc is not None and loc.macro) or id(f) in unit.retyped:
         return None
     text = unit.text[b.offset : e.offset + e.toklen]
-    if DIRECTIVE.search(text) or not _utf8(text) or _names(f) & macros:
+    if DIRECTIVE.search(text) or not _utf8(text) or (macros and _names(f) & macros):
+        return None
+    start, end = unit.range(f.body)
+    if not plain_body(unit, f):
+        return None
+    body = unit.text[start.offset : end.offset + end.toklen]
+    if next(comments(body), None) or b"\\\n" in body or b"\\\r\n" in body:
         return None
     return b.offset, e.offset + e.toklen
 
@@ -68,29 +80,119 @@ def spliceable(unit):
     nor promoted arguments)."""
     macros = _defined(unit)
     macros.update(s.name for s in unit.symbols.values() if s.type and "_Atomic" in s.type.canon)
-    spans = {id(f): (*s, f) for f in unit.functions if (s := _span(unit, f, macros)) is not None}
-    calls = {}
-    for n in q.walk(unit.ast):
+    calls, expansions = {}, set()
+    for n, info in unit.sema.items():
         if isinstance(n, c_ast.FuncCall) and isinstance(n.name, c_ast.ID):
             calls.setdefault(n.name.name, set()).add(len(n.args.exprs) if n.args else 0)
+        loc = info.begin
+        if (
+            loc
+            and loc.macro
+            and loc.file == unit.path
+            and CALL.match(unit.text, loc.offset + loc.toklen)
+        ):
+            expansions.add(loc.offset)
+    return _disjoint(unit, macros, calls, sorted(expansions))
+
+
+def _disjoint(unit, macros, calls, expansions):
+    spans = sorted(
+        ((*s, f) for f in unit.functions if (s := _span(unit, f, macros)) is not None),
+        key=lambda entry: entry[0],
+    )
     out = set()
-    for key, (lo, hi, f) in spans.items():
-        shared = any(lo < h and l < hi for k, (l, h, _) in spans.items() if k != key)
+    past = 0
+    for i, (lo, hi, f) in enumerate(spans):
+        shared = lo < past or (i + 1 < len(spans) and spans[i + 1][0] < hi)
+        past = max(past, hi)
+        if bisect_left(expansions, lo) != bisect_left(expansions, hi):
+            continue
         arity = _arity(f)
         if shared or (arity is not None and calls.get(f.decl.name, {arity}) - {arity}):
             continue
-        out.add(key)
+        out.add(id(f))
     return out
 
 
-def spliced(unit, made):
-    """``unit``'s text with the declarations of each ``(begin, end, declarations)`` of ``made``,
-    rendered, in place of its bytes from ``begin`` to ``end``."""
-    out, at = [], 0
-    made.sort(key=lambda edit: edit[0])
-    texts = iter(render_each([nodes for _, _, nodes in made if nodes is not None], unit.macros))
-    for begin, end, nodes in made:
-        text = next(texts).removesuffix("\n") if nodes is not None else ""
-        out += [unit.text[at:begin].decode(errors=BYTES), text]
-        at = end
-    return "".join(out) + unit.text[at:].decode(errors=BYTES)
+def plain_body(unit, fd):
+    """A literal compound statement in the input file."""
+    begin, end = unit.range(fd.body)
+    return all(loc and not loc.macro and loc.file == unit.path for loc in (begin, end))
+
+
+def rendered(unit, plans):
+    """Group helper definitions with their body replacement, retaining the signature."""
+    groups = []
+    for _, nodes in plans:
+        if len(nodes) > 1:
+            groups.append(nodes[:-1])
+        groups.append([nodes[-1].body])
+    output = iter(render_each(groups, unit.macros))
+    result = []
+    for fd, nodes in plans:
+        edits = []
+        if len(nodes) > 1:
+            pos = unit.range(fd)[0].offset
+            edits.append((pos, pos, next(output).rstrip().encode() + b"\n"))
+        start, end = unit.range(fd.body)
+        edits.append((start.offset, end.offset + end.toklen, next(output).rstrip().encode()))
+        result.append(edits)
+    return result
+
+
+def _valid(unit, data):
+    """Check the edited bytes with Clang under the original path, flags and target."""
+    args = [*command(unit.target), "-fsyntax-only", *unit.flags]
+    if unit.path == "<stdin>":
+        return (
+            subprocess.run([*args, "-"], input=data, capture_output=True, check=False).returncode
+            == 0
+        )
+    fd = os.memfd_create("reduction")
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+        stream.flush()
+        remap = f"{unit.path};/proc/self/fd/{fd}"
+        result = subprocess.run(
+            [*args, "-Xclang", "-remap-file", "-Xclang", remap, unit.path],
+            pass_fds=(fd,),
+            capture_output=True,
+            check=False,
+        )
+    return result.returncode == 0
+
+
+def splice(text, start, stop, edits):
+    """Apply nonoverlapping replacements to a byte range in source order."""
+    result = bytearray()
+    for a, b, new in sorted(edits, key=lambda edit: edit[:2]):
+        if a < start or b > stop:
+            raise ValueError("overlapping source edits")
+        result.extend(text[start:a])
+        result.extend(new)
+        start = b
+    result.extend(text[start:stop])
+    return bytes(result)
+
+
+def validated(unit, groups):
+    """Validate all changes at once. Isolate failing functions by bisection."""
+    accepted, result = [], unit.text
+    todo = [groups] if groups else []
+    while todo:
+        batch = todo.pop()
+        try:
+            data = splice(unit.text, 0, len(unit.text), chain.from_iterable(accepted + batch))
+        except ValueError:
+            pass
+        else:
+            if data == result:
+                continue
+            if _valid(unit, data):
+                accepted.extend(batch)
+                result = data
+                continue
+        if len(batch) > 1:
+            mid = len(batch) // 2
+            todo.extend((batch[mid:], batch[:mid]))
+    return result.decode(errors=BYTES)

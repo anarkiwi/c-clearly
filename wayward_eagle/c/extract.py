@@ -5,6 +5,7 @@ too long (:func:`extracted`), and the ends of functions and loop bodies left by 
 from __future__ import annotations
 
 import copy
+from graphlib import TopologicalSorter
 from heapq import heappop, heappush
 from itertools import count
 from typing import Callable, NamedTuple
@@ -26,12 +27,15 @@ from .stmt import (
     iff,
     is_fallthrough,
     is_jump,
+    is_site,
     labels,
     mentions,
     names_in,
     negate,
     nested,
     order,
+    positions,
+    put,
     settled,
     returning,
     rebuild,
@@ -489,19 +493,121 @@ class _Search:  # pylint: disable=too-many-instance-attributes
             site[i] = rebuild(parent[i], subs)
 
 
+def _tail(piece, local):
+    """A final conditional shared by void helpers with movable straight-line prefixes."""
+    if len(piece.items) < 2:
+        return None
+    *prefix, last = piece.items
+    if not isinstance(last, c_ast.If) or not isinstance(last.cond, c_ast.ID):
+        return None
+    if not all(isinstance(st, c_ast.FuncCall) for st in prefix):
+        return None
+    if not all(
+        isinstance(st, c_ast.FuncCall) and is_site(st) for arm in children(last) for st in arm
+    ):
+        return None
+    if writes(prefix) & local or (names_in(prefix) & local) - set(piece.args):
+        return None
+    return tuple(piece.args), q.key(last)
+
+
+def _shared_tails(pieces, local):
+    """Share repeated conditional tails while keeping each prefix at its own call site.
+
+    Each freshly extracted helper has one direct call with its own argument names.
+    Only move prefixes back to the original root, where all names still resolve.
+    """
+    root = pieces[0]
+    candidates = {p.name: p for p in pieces[1:] if p.ret is None}
+    if len(candidates) < 2:
+        return pieces
+    groups = _groups(pieces, candidates, local)
+    edits, shared = {}, {}
+    for sites in groups.values():
+        if len(sites) < 2:
+            continue
+        first = sites[0][1]
+        for pos, piece in sites:
+            edits[pos] = [*piece.items[:-1], call(first.name, first.args)]
+            shared[piece.name] = None
+        shared[first.name] = first._replace(items=first.items[-1:])
+    if not edits:
+        return pieces
+    shared[root.name] = root._replace(items=put(root.items, edits))
+    return [new for p in pieces if (new := shared.get(p.name, p)) is not None]
+
+
+def _groups(pieces, candidates, local):
+    groups = {}
+    sites = call_sites(pieces, candidates)
+    for lst, i, st in positions(pieces[0].items):
+        if not isinstance(st, c_ast.FuncCall) or sites.get(q.callee(st)) != [0]:
+            continue
+        piece = candidates[q.callee(st)]
+        key = _tail(piece, local)
+        if key is not None:
+            groups.setdefault(key, []).append(((id(lst), i), piece))
+    return groups
+
+
+def _depth(pieces):
+    """Height of the acyclic generated call graph, excluding recursion to the original."""
+    helpers = {p.name for p in pieces[1:]}
+    edges = {
+        p.name: {q.callee(site) for st in p.items for site in q.calls(st)} & helpers for p in pieces
+    }
+    depth = {}
+    for name in TopologicalSorter(edges).static_order():
+        depth[name] = max((depth[x] + 1 for x in edges[name]), default=0)
+    return max(depth.values())
+
+
+class _Price(NamedTuple):
+    """Objectives minimized together, using statement count for source growth."""
+
+    total: int
+    peak: int
+    over: int
+    functions: int
+    parameters: int
+    depth: int
+    statements: int
+
+    def improves(self, other):
+        """Break Pareto ties only for strictly lower total and peak complexity."""
+        dominates = self != other and all(a <= b for a, b in zip(self, other))
+        return dominates or (
+            self.total < other.total and self.peak < other.peak and self.over <= other.over
+        )
+
+
 def _price(result):
-    """Total complexity including exits, then helper and parameter counts."""
+    """Plan objectives including nested exit tests and generated call overhead."""
     pieces, _ = result
-    return sum(cost(p.items) for p in pieces), len(pieces), sum(len(p.args) for p in pieces)
+    scores = [cost(p.items) for p in pieces]
+    return _Price(
+        sum(scores),
+        max(scores),
+        sum(v > THRESHOLD for v in scores),
+        len(pieces),
+        sum(len(p.args) for p in pieces),
+        _depth(pieces),
+        sum(size(p.items) for p in pieces),
+    )
 
 
 def extracted(name, args, items, fn, ret=None):
-    """Compare complete greedy and disjoint-cut plans for a page of complex code."""
-    greedy = _extract(name, args, items, fn, ret, False)
+    """Prefer a dominant plan. Trade overhead for lower total and peak complexity together."""
+
+    def plan(disjoint):
+        pieces, temps = _extract(name, args, items, fn, ret, disjoint)
+        return _shared_tails(pieces, fn.local | set(args)), temps
+
+    greedy = plan(False)
     if len(greedy[0]) == 1 or size(items) > SIZE:
         return greedy
-    planned = _extract(name, args, items, fn, ret, True)
-    return min(greedy, planned, key=_price)
+    planned = plan(True)
+    return planned if _price(planned).improves(_price(greedy)) else greedy
 
 
 # pylint: disable-next=too-many-locals,too-many-arguments,too-many-positional-arguments

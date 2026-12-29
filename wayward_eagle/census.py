@@ -108,8 +108,14 @@ class Unit:  # pylint: disable=too-many-instance-attributes
     :data:`READERS`)."""
 
     def __init__(self, path, args=(), readers=READERS):
-        self.path, self.args, self.readers = real(str(path)), list(args), frozenset(readers)
-        self.c = c.load(path, args=self.args)
+        self.readers = frozenset(readers)
+        if isinstance(path, c.Unit):
+            if args or path.target != c.HOST or path.path == "<stdin>":
+                raise ValueError("expected a host file with its original flags")
+            self.c = path
+        else:
+            self.c = c.load(path, args=args)
+        self.path, self.args = self.c.path, list(self.c.flags)
         self.functions = self.c.functions
         self.spans = sorted((*self.c.span(f), f.decl.name) for f in self.functions)
         self.symbol_of = {f: self.c.sema[f].ref for f in self.functions}

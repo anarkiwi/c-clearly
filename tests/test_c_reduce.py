@@ -768,15 +768,16 @@ def test_locals_of_one_name_in_scopes_apart_are_one_variable(tmp_path):
 
 
 def test_a_macro_spelling_a_whole_statement_is_printed_expanded(tmp_path):
-    """A statement is printed whole, its ``;`` with it: a macro spelling one is expanded."""
+    """Preserve unchanged source and expand whole statement macros when rendering an AST."""
     path = tmp_path / "stmt.c"
     path.write_text(
         HEAD + "#define X return 0\nint f(void) {\n"
         "  if (p) { if (q) { w(1); } else { w(2); } } else { w(3); }\n"
         "  if (k) { X; }\n  w(4);\n  X;\n}\n"
     )
-    got = r.reduce_unit(front.load(path))
-    body = got[got.index("int f(void)") :]
+    unit = front.load(path)
+    assert r.reduce_unit(unit) == unit.text.decode()
+    body = render_all(r.reduce_function(unit.functions[-1]))
     assert "X" not in body and body.count("return 0;") == 2
 
 
