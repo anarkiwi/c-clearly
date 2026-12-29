@@ -17,7 +17,7 @@ import ziglang
 from pycparser import c_ast, c_parser
 
 from .query import clone
-from .spelling import BUILTIN_MACROS, C89, STATEMENTS, types_of, whole_definition
+from .spelling import BUILTIN_MACROS, C89, STATEMENTS, deepest, unchain, types_of, whole_definition
 
 ZIG = pathlib.Path(ziglang.__file__).parent
 #: The targets :func:`dump` parses for: the host, and one whose ``int`` is 16 bits wide.
@@ -150,10 +150,11 @@ def command(target=HOST):
     return out + (["-nostdlibinc"] if target != HOST else [])
 
 
-def dump(path, args=(), target=HOST):
+def dump(path, args=(), target=HOST, *, source=None):
     """clang's JSON AST of C file ``path`` (bytes); :class:`CError` when clang rejects it."""
     run = subprocess.run(
         [*command(target), "-fsyntax-only", "-Xclang", "-ast-dump=json", *args, str(path)],
+        input=source,
         capture_output=True,
         check=False,
     )
@@ -350,10 +351,12 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
 
     def token(self, loc):
         """The text of the token at spelling location ``loc``, or None outside a file."""
-        if loc is None or not loc.file or loc.file.startswith("<"):
+        if loc is None or not loc.file:
             return None
         text = self.texts.get(loc.file)
         if text is None:
+            if loc.file.startswith("<"):
+                return None
             try:
                 text = self.texts[loc.file] = pathlib.Path(loc.file).read_bytes()
             except OSError:
@@ -375,7 +378,10 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         if "storageClass" in j:
             sym.storage = j["storageClass"]
         sym.attrs |= {k["kind"] for k in j.get("inner", ()) if k.get("kind", "").endswith("Attr")}
-        sym.noreturn |= ATTRIBUTE + "noreturn" in j.get("type", {}).get("qualType", "")
+        sym.noreturn |= sym.kind == "FunctionDecl" and (
+            "C11NoReturnAttr" in sym.attrs
+            or ATTRIBUTE + "noreturn" in j.get("type", {}).get("qualType", "")
+        )
         return sym
 
     def ref(self, j):
@@ -535,11 +541,13 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         for goto, label in self.gotos:
             goto.name = self.labels.get(label, goto.name)
         self.function = None
+        if j.get("variadic"):
+            params.append(c_ast.EllipsisParam())
         retyped = params and types_of(ftype.args) != types_of(c_ast.ParamList(params))
         if params:
             ftype.args = c_ast.ParamList(params)
         named(ftype, j["name"])
-        specs = self.attributes(attrs)
+        specs = self.attributes([(a, r) for a, r in attrs if a["kind"] != "C11NoReturnAttr"])
         if sym.noreturn and not any(a.name == "noreturn" for s in specs for a in s.attributes):
             specs = specs or [c_ast.AttributeSpecifier([])]
             specs[0].attributes.append(c_ast.Attribute("noreturn", None, None))
@@ -682,8 +690,8 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
             if isinstance(got, LABELS) or not items or not isinstance(items[-1], LABELS):
                 items.append(got)
             else:
-                _deepest(items[-1]).stmts.append(got)
-        flat = [x for it in items for x in _unchain(it)]
+                deepest(items[-1]).stmts.append(got)
+        flat = [x for it in items for x in unchain(it)]
         stmt = c_ast.Compound(flat or None)
         self.info(stmt, body, brng)
         node = c_ast.Switch(cond, stmt)
@@ -953,35 +961,30 @@ def _expansion(info):
     return b.offset if b.offset == e.offset and b.file == e.file else None
 
 
-def _deepest(label):
-    """The innermost label of a chain ``case 1: case 2: ...``."""
-    while label.stmts and isinstance(label.stmts[-1], LABELS):
-        label = label.stmts[-1]
-    return label
-
-
-def _unchain(st):
-    """``case 1: case 2: s`` as pycparser holds it: ``Case(1, [])``, ``Case(2, [s])``."""
-    out = []
-    while isinstance(st, LABELS):
-        out.append(st)
-        if len(st.stmts) == 1 and isinstance(st.stmts[0], LABELS):
-            st.stmts, st = [], st.stmts[0]
-        else:
-            break
-    return out or [st]
-
-
 def load(path, include=(), args=(), target=HOST):
     """The :class:`Unit` of C file ``path``, its headers in directories ``include``, parsed
     by the pinned clang for ``target`` with further compiler ``args``."""
     path = str(pathlib.Path(path).resolve())
-    raw = dump(path, [*(f"-I{d}" for d in include), *args], target)
+    return _load(path, include, args, target, None)
+
+
+def load_source(source, include=(), args=(), target=HOST):
+    """Parse self-contained C text or bytes with the same compiler and settings as load."""
+    data = source.encode() if isinstance(source, str) else source
+    return _load("<stdin>", include, ("-x", "c", *args), target, data)
+
+
+def _load(path, include, args, target, source):
+    flags = [*(f"-I{d}" for d in include), *args]
+    raw = dump(path, flags, target) if source is None else dump("-", flags, target, source=source)
     data = msgspec.json.decode(raw)
     del raw
     imp = _Import(path)
+    if source is not None:
+        imp.texts[path] = source
     ext = imp.unit(data)
     unit = Unit(path, c_ast.FileAST(ext), imp.sema, imp.symbols, target, imp.macros, imp.types)
+    unit._text = source  # pylint: disable=protected-access
     unit.c99 = not any(a in C89 for a in args)
     unit.retyped = imp.retyped
     return unit

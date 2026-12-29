@@ -114,16 +114,25 @@ def check(seed, work, include, args):
     """One seed's outcome."""
     work.mkdir(parents=True, exist_ok=True)
     gen = ["csmith", "--seed", str(seed), *shlex.split(args.csmith_args), "-o", "orig.c"]
-    built, want = run(gen, 120, work)[0] == 0, None
-    if built and args.volatile:
+    code, _, _ = run(gen, 120, work)
+    if code != 0:
+        return "skipped", f"generator: {code}"
+    if args.volatile:
         orig = work / "orig.c"
         text, made = volatilize(orig.read_text(), seed, args.volatile_rate)
         orig.write_text(text)
-        built = made > 0
-    if built:
-        built, want = build_run("orig.c", "orig", work, include, args)
-    if not built or want[0] != 0:
-        return "skipped", "original not generated, built or finished"
+        if not made:
+            return "skipped", "no local made volatile"
+    built, want = build_run("orig.c", "orig", work, include, args)
+    if not built:
+        return "skipped", "original build failed"
+    if want[0] != 0:
+        return "skipped", f"original run: {want[0]}"
+    return reduced_run(want, work, include, args)
+
+
+def reduced_run(want, work, include, args):
+    """Reduce, build and compare against the successful original run."""
     code, _, err = run(
         ["wayward-eagle", "reduce", "orig.c", "-I", include, "-o", "reduced.c"],
         args.reduce_timeout,

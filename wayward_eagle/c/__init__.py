@@ -15,6 +15,7 @@ from .front import (
     command,
     dump,
     load,
+    load_source,
 )
 from .query import (
     arguments,
@@ -76,6 +77,7 @@ __all__ = [
     "kids",
     "labels",
     "load",
+    "load_source",
     "names",
     "prototypes",
     "reads",

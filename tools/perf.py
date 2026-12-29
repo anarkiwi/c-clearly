@@ -18,19 +18,19 @@ import time
 from pycparser import c_ast
 from tqdm import tqdm
 
+import csmith_check
+import ioccc_score
 from wayward_eagle import census
 from wayward_eagle.c import load, reduce_unit
 from wayward_eagle.c.reduce import BYTES
-
-import csmith_check
-import ioccc_score
 
 
 class Slow(Exception):
     """An input that ran past ``--timeout``."""
 
 
-def _alarm(_signum, _frame):
+def alarm(_signum, _frame):
+    """Interrupt the measurement on the per-file deadline."""
     raise Slow()
 
 
@@ -83,7 +83,7 @@ def measure(run, inputs, out, timeout):
     result written to ``out/<label>.<suffix>``; an input past ``timeout`` or raising is named
     so and writes nothing."""
     rows = []
-    signal.signal(signal.SIGALRM, _alarm)
+    signal.signal(signal.SIGALRM, alarm)
     suffix = ".c" if run is reduce_input else ".json"
     for label, path, args in tqdm(inputs, desc=run.__name__, unit="file"):
         signal.alarm(timeout)
