@@ -51,7 +51,7 @@ def _else_if(unit, st):
         return
     inner = body[0]
     block, child = _span(unit, arm), _span(unit, inner)
-    if not block or not child or not isinstance(inner.iftrue, c.Compound):
+    if not block or not child or inner.iffalse or not isinstance(inner.iftrue, c.Compound):
         return
     start, end = block
     text = unit.text

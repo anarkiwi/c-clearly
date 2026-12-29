@@ -121,3 +121,20 @@ def test_wrapped_else_if():
     assert got == src.replace("else{", "else ").replace("++;}}", "++;}")
     src, got = _edit("if(a){b++;}else{int b=7;if(b){x[1]++;}}")
     assert src == got
+
+
+def test_inner_return_stays_inside_else(tmp_path):
+    """Removing an inner else can leave two statements requiring the outer braces."""
+    src = """
+    void f(void) {
+        int x[2] = {0};
+        if(p){x[0]=1;}
+        else { /* branch */
+            if(q){w(2);return;}
+            else {w(3);return;}
+        }
+        w(x[0]);
+    }"""
+    got = behaves(tmp_path, src)
+    assert "else { /* branch */" in got
+    assert got.count("else") == 1
