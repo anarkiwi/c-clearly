@@ -100,6 +100,11 @@ and inih baseline, compares encoded PNG and compressed bytes, and verifies
 the zlib round trip. The script downloads and runs upstream examples.
 Run it in an isolated development environment.
 
+The historical table below includes header diagnostics in the totals.
+The [current ratchet](csmith.md#reduction-ratchet) counts only functions
+defined in each input and its reduced output. For Csmith, subtract 140
+points per file from the historical sums to compare them.
+
 The paired run uses ae29c31 as the old reducer. There were 82 successful
 pairs, including all 50 Csmith programs for static scoring. Each cell
 lists original, old reduction and new reduction in that order.

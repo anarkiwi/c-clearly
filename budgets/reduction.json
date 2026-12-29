@@ -1,0 +1,23 @@
+{
+ "direction": "lower",
+ "budgets": {
+  "csmith:excess25": 5698.0,
+  "csmith:gotos": 82.0,
+  "csmith:helpers": 256.0,
+  "csmith:lost_comments": 0.0,
+  "csmith:maximum": 360.0,
+  "csmith:over25": 97.0,
+  "csmith:tiny_helpers": 112.0,
+  "csmith:total": 9985.0,
+  "csmith:unstable": 0.0,
+  "fuzz:excess25": 0.0,
+  "fuzz:gotos": 0.0,
+  "fuzz:helpers": 0.0,
+  "fuzz:lost_comments": 0.0,
+  "fuzz:maximum": 16.0,
+  "fuzz:over25": 0.0,
+  "fuzz:tiny_helpers": 0.0,
+  "fuzz:total": 329.0,
+  "fuzz:unstable": 0.0
+ }
+}

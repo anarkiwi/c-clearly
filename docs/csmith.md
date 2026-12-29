@@ -39,3 +39,80 @@ the trace.
 CI runs seeds 1 to 500 on every pull request and push, and 2000 fresh seeds weekly, both
 without and with `--volatile`;
 failing seeds are uploaded as the `csmith-failures` artifact.
+
+## Reduction ratchet
+
+CI measures seeds 1 through 50 and the 30 fuzz fixtures separately on
+every run. All inputs participate, including programs whose original
+execution times out. Each pair must compile, retain the original function
+definitions and have reduced scores that agree with the AST breakdown.
+The [census adapter](census.md#ratchet) remains available for user corpora.
+
+Build the image above from the revision under test. Run from the checkout
+with Virtuous Cycles installed in the host environment.
+
+```sh
+pip install git+https://github.com/anarkiwi/virtuous-cycles@16397c66087a6b7cc0e4fb66f4f1fbdd163d661a
+mkdir -p out/ratchet
+docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD/out:/src/out" wayward-eagle-csmith \
+  python3 tools/reduction_metrics.py --ratchet --out out/ratchet -j 4
+virtuous-cycles report
+virtuous-cycles check --against origin/main
+virtuous-cycles tighten
+git diff -- budgets/reduction.json
+```
+
+Commit any tighter budgets with the improvement. Pull requests must pass
+the measured limits, keep or tighten the base budgets, and leave no diff
+after `tighten`. Regenerate measurements after each reducer change.
+The JSON adapter reads `out/ratchet/ratchet.json` from the last successful
+measurement. A failed measurement removes that file.
+
+- `total`, `maximum`, `over25` and `excess25` cover all functions defined in
+  the output, including helpers. Each function contributes
+  `max(0, score - 25)` to excess. Header definitions are excluded.
+- `helpers` counts new definitions by name. `tiny_helpers` counts those
+  scoring below three. `gotos` counts goto statements.
+- `lost_comments` counts missing comment spellings with multiplicity.
+  `unstable` counts files changed on a second pass. Both must stay zero.
+
+Inspect `out/ratchet/metrics.json` for per-function costs. The zero-based
+row number identifies the directory containing `before.c` and `after.c`.
+Timing, memory, object size and line churn remain diagnostic.
+
+## Proposal for closing the complexity gap
+
+On reducer 32d9350 the 50 Csmith inputs score 11,061 before reduction and
+9,985 after it. In 40 files, 97 functions exceed 25 by 5,698 points in
+total. Of those functions, 96 are generated program bodies. Every one
+of the 256 new helpers comes from a `main`. Only seed 37 still has a
+`main` over 25, at 31.
+
+The 97 functions account for 8,123 points. The measured breakdown is
+4,306 nesting penalties, 1,399 loops, 1,359 logical operator sequences,
+732 conditionals and 327 else arms. Even removing every nesting penalty
+while retaining all base costs would leave 64 functions above 25 and
+1,591 excess points.
+
+1. **Consolidate repeated loops in the drivers.** Compare parameterized
+   loop bodies after normalizing induction variables. Share a body only
+   when types, evaluation order and volatile access sequences agree.
+   Recover helper capacity from the 112 tiny helpers before spending it
+   on the generated functions. Keep every checksum and diagnostic call.
+2. **Flatten proven control flow in place.** Start with seed 37
+   `func_35` (360 points, 194 from nesting) and seed 6 `func_55` (333).
+   Use CFG dominance and exit edges to identify guards, redundant tests
+   and loop exits. Keep declarations, labels and macros in their scopes.
+   Prioritize by measured reduction in excess. The ten highest scores
+   account for 1,955 excess points.
+3. **Outline independent regions in the remaining bodies.** Extend the
+   [region selector](regions.md) to reason about each candidate's incoming
+   and outgoing edges, live values, address escapes and aliasing.
+   Reject crossing gotos and uncertain captures. Permit unrelated arrays
+   elsewhere in the function. Charge exit dispatch and every helper in
+   the candidate score. Reparse and remeasure the complete output.
+
+Close when the fixed corpus has zero excess, the other budgets hold and
+both differential suites pass. Validate on fresh seeds as well. Track
+original timeouts and missing volatile candidates separately from matches.
