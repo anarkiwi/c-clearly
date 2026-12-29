@@ -701,6 +701,43 @@ def test_adapter_combine_measures(tmp_path):
         ad.adapter({"files": [str(path)], "combine": {"x": {"lnes": 1}}})
 
 
+@pytest.mark.parametrize(
+    "weights, message",
+    [
+        ({"x": {"goto": 1}, "y": {"goto": 2}}, "multiple combine groups for goto"),
+        ({"x": {"locals": 1}, "y": {"locals": 1}}, "multiple combine groups for locals"),
+        ({"x": {cen.COGNITIVE: 1}}, "recorded by total"),
+    ],
+)
+def test_adapter_invalid_weights(tmp_path, weights, message):
+    """Reject weights that would silently disappear from the budget."""
+    path = tmp_path / "input.c"
+    path.write_text("int f(void) {return 0;}", encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        ad.adapter({"files": [str(path)], "combine": weights})
+
+
+def test_adapter_shared_keys(tmp_path):
+    """A corpus key holds peak sizes and summed weighted counts across files."""
+    for i in (1, 2):
+        (tmp_path / f"f{i}.c").write_text(
+            "int f(int n) {\n" + "if (n) goto end;\n" * i + "end: return n;\n}\n",
+            encoding="utf-8",
+        )
+    got = ad.adapter(
+        {
+            "files": [str(tmp_path / "*.c")],
+            "key": "{class}",
+            "total": "score",
+            "lines": "lines",
+            "combine": {"cost": {"goto": 2, "statements": 1}},
+        }
+    )
+    assert got["score"] == 3
+    assert got["cost"] == 2 * 3 + 3 + 5
+    assert got["lines"] == 5 and got["dead-store"] == 0
+
+
 VC = shutil.which("virtuous-cycles", path=os.path.dirname(sys.executable))
 
 

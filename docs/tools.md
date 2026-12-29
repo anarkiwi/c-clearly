@@ -8,6 +8,7 @@ build and run C (`csmith_check.py`, `ioccc_score.py`, `ioccc_triage.py`, `volati
 |---|---|
 | `csmith_check.py`, `volatile_trace.py`, `volatile_trace.c`, `volatile_triage.py` | the differential check on Csmith programs and its triage ([Csmith check](csmith.md)) |
 | `ioccc_score.py`, `ioccc_triage.py` | the score on the IOCCC winners and its triage ([IOCCC score](ioccc.md)) |
+| `reduction_metrics.py` | compare paired inputs or generate [fixed reduction metrics](csmith.md#reduction-ratchet) with `--ratchet` |
 | `perf.py` | time and profile `reduce` or `census` over a set of inputs, keeping each result to compare ([Performance](perf.md)) |
 | `reduce_one.py IN.c OUT.c NAME...` | reduce only the named functions of a file; with no name, list the functions the rewrites change |
 | `cognitive_check.py FILE.c...` | compare `query.cognitive` with clang-tidy's score per function, after a clang-tidy upgrade |

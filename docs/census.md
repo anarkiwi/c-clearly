@@ -389,7 +389,10 @@ statements = "{stem}:statements"
 
 Without `{function}` in `key`, every class of every file is a key, at zero when it has no
 site, so a class returning to a file is worse than its budget. `cognitive-complexity`
-sites are counted only in the total.
+sites are counted only in the total. The adapter rejects this class in `combine`
+and rejects components assigned to multiple groups. When several files share
+a key, `lines` and `statements` take the maximum across files. Combined
+metrics sum the weighted per-file values.
 
 ## Graph attribution
 

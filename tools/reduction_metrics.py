@@ -8,6 +8,7 @@ import signal
 import subprocess
 import time
 from collections import Counter
+from itertools import chain
 from pathlib import Path
 
 from pycparser import c_ast
@@ -16,8 +17,18 @@ from tqdm import tqdm
 import cognitive_check
 import perf
 from wayward_eagle import c, census
+from wayward_eagle.c.query import cognitive_parts
 from wayward_eagle.c.reduce import BYTES
 from wayward_eagle.c.spelling import comments
+
+
+def breakdown(fd):
+    """Separate nesting penalties from base costs for the reduction backlog."""
+    charges = Counter()
+    for part in cognitive_parts(fd.body):
+        charges[part.kind] += 1
+        charges["nesting"] += part.cost - 1
+    return charges
 
 
 def metrics(path, flags, unit):
@@ -28,22 +39,25 @@ def metrics(path, flags, unit):
         capture_output=True,
         check=True,
     )
-    scores = cognitive_check.tidy_scores(str(path), flags)
+    tidy = cognitive_check.tidy_scores(str(path), flags)
     functions = {}
     for fd in unit.functions:
         name = fd.decl.name
         begin, end = unit.span(fd)
         functions[name] = {
-            "complexity": scores.get(name, 0),
+            "complexity": tidy.get(name, 0),
             "lines": end - begin + 1,
+            "charges": breakdown(fd),
             "gotos": sum(isinstance(n, c_ast.Goto) for n in c.walk(fd.body)),
         }
+    scores = [f["complexity"] for f in functions.values()]
     return {
         "functions": functions,
         "count": len(functions),
-        "total": sum(scores.values()),
-        "maximum": max(scores.values(), default=0),
-        "over25": sum(s > 25 for s in scores.values()),
+        "total": sum(scores),
+        "maximum": max(scores, default=0),
+        "over25": sum(s > 25 for s in scores),
+        "excess25": sum(max(0, score - 25) for score in scores),
         "gotos": sum(f["gotos"] for f in functions.values()),
         "lines": len(unit.text.splitlines()),
         "object_bytes": obj.stat().st_size,
@@ -121,28 +135,87 @@ def measure(job):
     return row
 
 
+def summary(rows):
+    """Lower-is-better budgets for one complete, fixed corpus."""
+    if not rows or any(row["outcome"] != "ok" for row in rows):
+        raise ValueError("cannot budget an empty or incomplete corpus")
+    outputs = [row["after"] for row in rows]
+    for row in rows:
+        after = row["after"]["functions"]
+        if missing := row["before"]["functions"].keys() - after.keys():
+            raise ValueError(f"{row['file']} lost functions {sorted(missing)}")
+        for name, function in after.items():
+            if function["complexity"] != sum(function["charges"].values()):
+                raise ValueError(f"{row['file']} {name} disagrees with clang-tidy")
+    return {
+        "total": sum(out["total"] for out in outputs),
+        "maximum": max(out["maximum"] for out in outputs),
+        "over25": sum(out["over25"] for out in outputs),
+        "excess25": sum(out["excess25"] for out in outputs),
+        "gotos": sum(out["gotos"] for out in outputs),
+        "unstable": sum(not row["stable"] for row in rows),
+        **{
+            key: sum(row[key] for row in rows)
+            for key in ("helpers", "tiny_helpers", "lost_comments")
+        },
+    }
+
+
+def fixed(out):
+    """Include all static inputs, even those without a terminating execution."""
+    generated = perf.csmith("1:51", out / "inputs")
+    fixtures = sorted(Path("tests/fixtures/fuzz").glob("*.c"))
+    if len(generated) != 50 or len(fixtures) != 30:
+        raise ValueError("expected 50 Csmith programs and 30 fuzz fixtures")
+    return {
+        "csmith": [(p, flags) for _, p, flags in generated],
+        "fuzz": [(p, []) for p in fixtures],
+    }
+
+
+def run(args):
+    """Save diagnostics for failed pairs and publish budgets only for a complete run."""
+    report = args.out / "ratchet.json"
+    if args.ratchet:
+        report.unlink(missing_ok=True)
+        corpora = fixed(args.out)
+    else:
+        corpora = {"input": [(p, [f"-I{d}" for d in args.includes]) for p in args.files]}
+    jobs = [
+        (p, args.out / str(i), ["-std=gnu11", f"-I{p.parent.resolve()}", *flags], args.timeout)
+        for i, (p, flags) in enumerate(chain.from_iterable(corpora.values()))
+    ]
+    with multiprocessing.get_context("forkserver").Pool(args.j, maxtasksperchild=1) as pool:
+        rows = list(tqdm(pool.imap(measure, jobs), total=len(jobs), unit="file"))
+    (args.out / "metrics.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+    if any(row["outcome"] != "ok" for row in rows):
+        return 1
+    if args.ratchet:
+        values = {}
+        offset = 0
+        for name, inputs in corpora.items():
+            totals = summary(rows[offset : offset + len(inputs)])
+            values.update({f"{name}:{key}": value for key, value in totals.items()})
+            offset += len(inputs)
+        report.write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
 def main():
     """Write one JSON record per input in command line order."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("files", type=Path, nargs="+")
+    parser.add_argument("files", type=Path, nargs="*")
+    parser.add_argument(
+        "--ratchet", action="store_true", help="measure fixed Csmith and fuzz corpora"
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("-I", dest="includes", action="append", default=[])
     parser.add_argument("-j", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args()
-    jobs = [
-        (
-            p,
-            args.out / str(i),
-            ["-std=gnu11", f"-I{p.parent.resolve()}", *(f"-I{d}" for d in args.includes)],
-            args.timeout,
-        )
-        for i, p in enumerate(args.files)
-    ]
-    with multiprocessing.get_context("forkserver").Pool(args.j, maxtasksperchild=1) as pool:
-        rows = list(tqdm(pool.imap(measure, jobs), total=len(jobs), unit="file"))
-    (args.out / "metrics.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-    return int(any(r["outcome"] != "ok" for r in rows))
+    if args.ratchet == bool(args.files) or (args.ratchet and args.includes):
+        parser.error("choose either --ratchet or input files with optional -I")
+    return run(args)
 
 
 if __name__ == "__main__":

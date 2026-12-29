@@ -32,6 +32,7 @@ print(c.render(c.prototypes(pieces) + pieces))  # the static pieces first, fd's 
   virtuous-cycles adapter ratchets them.
 - [Csmith check](docs/csmith.md): `tools/csmith_check.py` reduces random Csmith programs
   in Docker and checks each still prints the same checksum.
+  [Reduction budgets](docs/csmith.md#reduction-ratchet) track Csmith and fuzz output in CI.
 - [IOCCC score](docs/ioccc.md): `tools/ioccc_score.py` reduces the IOCCC winners, fetched into
   a gitignored cache, and compares their builds, runs and census before and after.
 - [Tools](docs/tools.md): the scripts under `tools/`; [Performance](docs/perf.md):
