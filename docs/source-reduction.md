@@ -61,17 +61,23 @@ subtrees.
 * A direct choice between two plain int returns can become a conditional
   expression. An immediately advanced private pointer can use postfix
   increment at its load. A peek alone stays a peek.
-* When full normalization fails, a literal `else` between braced blocks
-  can be erased after a direct jump in a compound statement. The edit
-  retains both scopes. Directives, intervening comments and macro-spelled
-  boundary tokens prevent the edit.
+* Local edits preserve declaration scopes. They can remove a redundant
+  `else` after jumps, expose an `else if` through an empty wrapper,
+  combine nested guards in evaluation order, share a guarded `goto` after
+  both arms and remove a proven dead initializer. They retain comments
+  and skip edits across preprocessor branches. A directive anywhere in a
+  function disables local initializer removal.
 * For complex functions within the existing page-size limit, preorder
   subtree intervals permit exact disjoint selection. At each index compare
   skipping it with taking its saving plus the optimum past its subtree.
   Exit dispatch costs count at call-site depth. The table uses linear
   space and linear time after scoring candidates. Recompute after a cut.
-  Compare the completed plan with greedy by total statement complexity,
-  helper count and parameter count in that order. This optimizes a fixed
+  Compare the completed plan with greedy on total and peak complexity,
+  count above 25, function count, parameters, call depth and statement count.
+  Accept a dominant plan or a drop in both total and peak with no increase
+  in the count above 25. Compatible single-use helpers can share a conditional
+  tail. Revisit complex or labelled functions on a worklist, accepting only
+  cuts that strictly decrease total complexity. This optimizes a fixed
   candidate set, with no global optimality guarantee across rewrites.
   Long bodies and shared statement lists keep incremental greedy search.
 
@@ -84,7 +90,15 @@ worker's peak RSS through reduction (KiB), elapsed load and reduction
 seconds separately, and per-function clang-tidy scores, spans and goto
 counts. GCC uses GNU C11 at -O1 for both objects. The score includes every
 helper. A compiler or scoring failure fails the command after recording
-the failing stage.
+the failing stage. Added and removed lines come from Git. The report also
+counts comments lost by spelling and multiplicity, new helpers and helpers
+below three complexity points. `stable` checks byte equality on a second pass.
+
+Run `tools/hand_check.sh` with Git, GCC, zlib development headers and an installed
+CLI. It caches pinned sources in `out/hand`, checks the cJSON test output
+and inih baseline, compares encoded PNG and compressed bytes, and verifies
+the zlib round trip. The script downloads and runs upstream examples.
+Run it in an isolated development environment.
 
 The paired run uses ae29c31 as the old reducer. There were 82 successful
 pairs, including all 50 Csmith programs for static scoring. Each cell

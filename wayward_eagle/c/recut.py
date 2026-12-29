@@ -1,30 +1,38 @@
-"""Reduced functions returning nothing left with top-level labels cut again, where that
-lowers their gotos and total cognitive complexity and adds no piece returning exit codes
-(docs/rewrites.md)."""
+"""Revisit labelled and complex functions after finishing opens new cuts."""
 
 from typing import NamedTuple
 
 from pycparser import c_ast
 
 from . import query as q
+from .extract import THRESHOLD
 from .flow import parameters
 from .stmt import block
 
 
 def recut(functions, again, status, taken):
-    """``functions`` with each returning nothing whose body holds a top-level label cut
-    again (``again(f, taken names)``) where :func:`measures` says it is better; each
-    function's own definition stays last of its cut."""
+    """Revisit labels and complex bodies after finishing unlocks new cuts.
+
+    Accepted rewrites strictly decrease summed cognitive complexity. New pieces
+    are revisited in definition order, reserving names across the worklist.
+    """
     names = set(taken) | {f.decl.name for f in functions}
-    out = []
-    for f in functions:
-        got = [f]
-        if q.is_void(f.decl.type.type) and any(isinstance(st, c_ast.Label) for st in block(f.body)):
+    out, pending = [], list(reversed(functions))
+    while pending:
+        f = pending.pop()
+        labels = q.is_void(f.decl.type.type) and any(
+            isinstance(st, c_ast.Label) for st in block(f.body)
+        )
+        if labels or q.cognitive(f.body) > THRESHOLD:
             cut = again(f, names)
-            if measures(cut, status) < measures([f], status):
-                got = cut
-                names |= {g.decl.name for g in cut}
-        out += got
+            before, after = measures([f], status), measures(cut, status)
+            if after < before or (
+                not labels and after.gotos <= before.gotos and after.complexity < before.complexity
+            ):
+                names.update(g.decl.name for g in cut)
+                pending.extend(reversed(cut))
+                continue
+        out.append(f)
     return out
 
 

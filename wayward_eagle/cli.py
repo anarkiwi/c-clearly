@@ -2,7 +2,11 @@
 
 import argparse
 import json
+import multiprocessing
+import os
 import sys
+from functools import partial
+from pathlib import Path
 
 from pycparser import c_ast
 from tqdm import tqdm
@@ -39,7 +43,9 @@ def _arguments(argv):
     reg.add_argument("-o", dest="out", default=None, metavar="OUT.c")
     reg.add_argument("-I", dest="include", action="append", default=[], metavar="DIR")
     red = sub.add_parser("reduce", help="each function of a C file reduced, as C")
-    red.add_argument("file", metavar="FILE.c")
+    red.add_argument("files", nargs="+", metavar="FILE.c", type=Path)
+    red.add_argument("--out-dir", type=Path, help="one output per input basename")
+    red.add_argument("-j", "--jobs", type=int)
     red.add_argument("-o", dest="out", default=None, metavar="OUT.c")
     red.add_argument("-I", dest="include", action="append", default=[], metavar="DIR")
     red.add_argument("--status-type", default="int", help="type of exit codes (default int)")
@@ -55,7 +61,13 @@ def _arguments(argv):
         default=True,
         help="labelled pieces cut again",
     )
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if args.command == "reduce":
+        if not args.out_dir and (len(args.files) > 1 or args.jobs is not None):
+            ap.error("batch reduction requires --out-dir")
+        if args.out_dir and (args.out or (args.jobs is not None and args.jobs < 1)):
+            ap.error("--out-dir requires positive jobs and excludes -o")
+    return args
 
 
 def _cursors(args):
@@ -64,6 +76,39 @@ def _cursors(args):
         unit = Unit(path, args=[f"-I{d}" for d in args.include])
         data[path] = [row for fd in unit.functions for row in cursors.report(unit.flow(fd))]
     print(json.dumps(data, indent=2))
+    return 0
+
+
+def _reduce(path, args):
+    status = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType([args.status_type]))
+    text = reduce_unit(load(path, args.include), status, carries=args.carries, recut=args.recut)
+    data = text.encode(errors=BYTES)
+    if args.out_dir:
+        (args.out_dir / path.name).write_bytes(data)
+    elif args.out:
+        Path(args.out).write_bytes(data)
+    else:
+        sys.stdout.buffer.write(data)
+
+
+def _batch(args):
+    if not args.out_dir:
+        _reduce(args.files[0], args)
+        return 0
+    inputs = {f.resolve() for f in args.files}
+    targets = [args.out_dir / path.name for path in args.files]
+    if len(set(targets)) != len(targets) or any(
+        p.is_symlink() or (p.exists() and (p.stat().st_nlink > 1 or p.resolve() in inputs))
+        for p in targets
+    ):
+        raise SystemExit("duplicate output or output aliases an input")
+    args.out_dir.mkdir(exist_ok=True, parents=True)
+    jobs = min(args.jobs or len(os.sched_getaffinity(0)), len(targets))
+    with multiprocessing.get_context("forkserver").Pool(jobs) as pool:
+        paths, args.files = args.files, None
+        done = pool.imap_unordered(partial(_reduce, args=args), paths)
+        for _ in tqdm(done, total=len(targets), desc="reduce", unit="file"):
+            pass
     return 0
 
 
@@ -81,16 +126,7 @@ def main(argv=None):
                 output.write(data)
         return 0
     if args.command == "reduce":
-        status = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType([args.status_type]))
-        text = reduce_unit(
-            load(args.file, args.include), status, carries=args.carries, recut=args.recut
-        )
-        if args.out is None:
-            sys.stdout.buffer.write(text.encode(errors=BYTES))
-        else:
-            with open(args.out, "w", encoding="utf-8", errors=BYTES) as f:
-                f.write(text)
-        return 0
+        return _batch(args)
     readers = READERS if args.readers is None else args.readers
     reports = census_all(args.files, args.include, args.jobs, readers=readers)
     if args.json:

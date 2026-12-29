@@ -6,6 +6,8 @@ import multiprocessing
 import resource
 import signal
 import subprocess
+import time
+from collections import Counter
 from pathlib import Path
 
 from pycparser import c_ast
@@ -15,9 +17,10 @@ import cognitive_check
 import perf
 from wayward_eagle import c, census
 from wayward_eagle.c.reduce import BYTES
+from wayward_eagle.c.spelling import comments
 
 
-def metrics(path, flags):
+def metrics(path, flags, unit):
     """Measure every function including generated helpers."""
     obj = path.with_suffix(".o")
     subprocess.run(
@@ -25,7 +28,6 @@ def metrics(path, flags):
         capture_output=True,
         check=True,
     )
-    unit = c.load(path, args=flags)
     scores = cognitive_check.tidy_scores(str(path), flags)
     functions = {}
     for fd in unit.functions:
@@ -48,6 +50,54 @@ def metrics(path, flags):
     }
 
 
+def changes(row, paths):
+    """Count inserted and deleted lines, dropped comments and newly defined functions."""
+    diff = subprocess.run(
+        ["git", "diff", "--no-index", "--numstat", "--text", *paths],
+        capture_output=True,
+        check=False,
+    )
+    if diff.returncode not in (0, 1):
+        diff.check_returncode()
+    added, removed = map(int, diff.stdout.split()[:2]) if diff.stdout else (0, 0)
+    before, after = (Counter(m.group() for m in comments(p.read_bytes())) for p in paths)
+    functions = row["after"]["functions"]
+    helpers = functions.keys() - row["before"]["functions"].keys()
+    row.update(
+        added=added,
+        removed=removed,
+        comments=before.total(),
+        lost_comments=(before - after).total(),
+        helpers=len(helpers),
+        tiny_helpers=sum(functions[h]["complexity"] < 3 for h in helpers),
+    )
+
+
+def compare(row, src, dest, flags):
+    """Reuse the input and output syntax trees for scoring and repeat reduction."""
+    start = time.perf_counter()
+    unit = c.load(src, args=flags)
+    loaded = time.perf_counter()
+    text = c.reduce_unit(unit)
+    row.update(
+        load_s=loaded - start,
+        reduce_s=time.perf_counter() - loaded,
+        peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+    )
+    before, after = dest / "before.c", dest / "after.c"
+    before.write_bytes(unit.text)
+    after.write_bytes(text.encode(errors=BYTES))
+    row["outcome"] = "before"
+    row["before"] = metrics(before, flags, unit)
+    row["outcome"] = "after"
+    unit = c.load(after, args=flags)
+    row["after"] = metrics(after, flags, unit)
+    changes(row, (before, after))
+    row["outcome"] = "repeat"
+    row["stable"] = text == c.reduce_unit(unit)
+    row["outcome"] = "ok"
+
+
 def measure(job):
     """Retain partial measurements and identify failures by stage."""
     src, dest, flags, timeout = job
@@ -57,18 +107,7 @@ def measure(job):
     config, census.CONFIG = census.CONFIG, cognitive_check.CONFIG
     row = {"file": str(src), "outcome": "reduce"}
     try:
-        text, loading, reducing = perf.reduce_input(src, flags)
-        row.update(
-            load_s=loading,
-            reduce_s=reducing,
-            peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-        )
-        for stage, data in (("before", src.read_bytes()), ("after", text.encode(errors=BYTES))):
-            path = dest / (stage + ".c")
-            path.write_bytes(data)
-            row["outcome"] = stage
-            row[stage] = metrics(path, flags)
-        row["outcome"] = "ok"
+        compare(row, src, dest, flags)
     except perf.Slow:
         row["error"] = "timeout"
     except subprocess.CalledProcessError as exc:

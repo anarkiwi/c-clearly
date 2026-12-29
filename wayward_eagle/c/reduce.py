@@ -27,10 +27,10 @@ from .flow import Analysis, without_dead_initializers
 from .halves import recovered
 from .fold import folded
 from .front import Opaque
-from .joins import redundant_elses
+from .local_edits import edits as local_edits
 from .listflow import Graph, unpassed
 from .outline import outlined
-from .source import BYTES, spliceable, spliced as splice_source
+from .source import BYTES, spliceable, rendered, validated
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
 from .stmt import (
@@ -363,6 +363,8 @@ def _movable(d):
     """Reject declarations that cannot be lowered to assignments."""
     if d.name is None or isinstance(d.type, c_ast.FuncDecl):
         raise Unsupported("a local type or function declaration")
+    if d.attributes:
+        raise Unsupported("an attributed local")
     if "static" in d.storage or "extern" in d.storage or isinstance(d.type, c_ast.ArrayDecl):
         raise Unsupported(f"{d.name} cannot move between functions")
 
@@ -603,7 +605,7 @@ def reduce_function(
     try:
         with volatiles.scope(volatile | volatiles.declared(fd, outer, volatile)):
             got = _reduce(fd, taken, context)
-            if recut:
+            if recut and got != [fd]:
                 got = cut_again(got, partial(_reduce, context=context), status, taken)
             got = specialised(got, taken)
     finally:
@@ -883,15 +885,15 @@ def prototypes(functions):
     return out
 
 
-def _prepare(unit, fd, carries):
+def _prepare(analysis, carries):
     """Share flow queries on original nodes only, before declaration lowering."""
+    unit, fd = analysis.unit, analysis.fd
     try:
         for decl in q.statements(fd.body):
             if isinstance(decl, c_ast.Decl):
                 _movable(decl)
     except Unsupported:
         return fd
-    analysis = Analysis(unit, fd)
     prepared = without_dead_initializers(analysis)
     if carries:
         prepared = recovered(analysis, prepared)
@@ -902,40 +904,64 @@ def _prepare(unit, fd, carries):
     return q.replaced(prepared, choices.get) if any(choices.values()) else prepared
 
 
+def _transform(unit, status, carries, recut):
+    noreturn = {s.name for s in unit.symbols.values() if s.noreturn}
+    noreturn -= {s.name for s in unit.symbols.values() if s.kind != "FunctionDecl"}
+    return partial(
+        reduce_function,
+        noreturn=noreturn,
+        status=status,
+        outer=declarators(unit),
+        carries=carries,
+        recut=recut,
+        loop_decls=unit.c99,
+    )
+
+
+def _selected(unit, functions):
+    ok = spliceable(unit)
+    for f in unit.functions:
+        if functions is None or f.decl.name in functions:
+            yield Analysis(unit, f), id(f) in ok
+
+
+def _costlier_breaks(fd, result):
+    """Reject loop reshaping that adds exit guards and raises total complexity."""
+
+    def breaks(body):
+        return sum(isinstance(st, c_ast.Break) for st in q.walk(body))
+
+    return sum(q.cognitive(g.body) for g in result) > q.cognitive(fd.body) and sum(
+        breaks(g.body) for g in result
+    ) > breaks(fd.body)
+
+
 def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     """The C text of :class:`~wayward_eagle.c.Unit` ``unit`` with each function definition
     (of the names ``functions``, all when None) reduced (:func:`reduce_function`) in place,
     each :data:`~.shifts.HELPERS` defined with the first that calls it, the rest of the file
     as written: its bytes that are not UTF-8 are held as :data:`BYTES` holds them."""
-    if b"__LINE__" in unit.text:
+    if b"__LINE__" in unit.text or b"__COUNTER__" in unit.text:
         return unit.text.decode(errors=BYTES)
-    noreturn = {s.name for s in unit.symbols.values() if s.noreturn}
-    noreturn -= {s.name for s in unit.symbols.values() if s.kind != "FunctionDecl"}
     taken = {s.name for s in unit.symbols.values() if s.function is None}
-    made, defined = [], set()
-    outer = declarators(unit)
-    ok = spliceable(unit)
-    for f in unit.functions:
-        if id(f) not in ok or functions is not None and f.decl.name not in functions:
+    made, defined, groups = [], set(), []
+    transform = _transform(unit, status, carries, recut)
+    for analysis, eligible in _selected(unit, functions):
+        f = analysis.fd
+        if not eligible:
+            groups.append(list(local_edits(unit, f, analysis)))
             continue
-        prepared = _prepare(unit, f, carries)
-        got = reduce_function(
-            prepared,
-            noreturn,
-            status,
-            taken - {f.decl.name},
-            outer,
-            carries=carries,
-            recut=recut,
-            volatile=volatiles.unit_names(unit, f),
-            loop_decls=unit.c99,
+        prepared = _prepare(analysis, carries)
+        got = transform(
+            prepared, taken=taken - {f.decl.name}, volatile=volatiles.unit_names(unit, f)
         )
-        taken |= {g.decl.name for g in got}
-        if got == [prepared]:
-            made.extend((a, b, None) for a, b in redundant_elses(unit, f))
+        if got == [prepared] or _costlier_breaks(f, got):
+            groups.append(list(local_edits(unit, f, analysis)))
             continue
+        taken |= {g.decl.name for g in got}
         got = [g for g in got if not (is_helper(g) and g.decl.name in defined)]
         defined.update(g.decl.name for g in got if is_helper(g))
-        info = unit.sema[f]
-        made.append((info.begin.offset, info.end.offset + info.end.toklen, prototypes(got) + got))
-    return splice_source(unit, made)
+        if len(got) > 1 or not q.equal(got[0].body, f.body):
+            made.append((f, prototypes(got) + got))
+    groups.extend(rendered(unit, made))
+    return validated(unit, [g for g in groups if g])

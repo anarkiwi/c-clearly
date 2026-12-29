@@ -11,6 +11,7 @@ from .fixedguard import edits as fixed
 from .flow import Flow, solve
 from .front import Opaque
 from .model import INTEGERS
+from .source import splice
 from .stmt import fresh
 
 
@@ -206,18 +207,6 @@ def _select(candidates):
     return reversed(best)
 
 
-def _splice(text, start, stop, edits):
-    result = bytearray()
-    for a, b, new in sorted(edits, key=lambda edit: edit[:2]):
-        if a < start or b > stop:
-            raise ValueError("overlapping source edits")
-        result.extend(text[start:a])
-        result.extend(new)
-        start = b
-    result.extend(text[start:stop])
-    return bytes(result)
-
-
 def _indent(text, a):
     lead = text[text.rfind(b"\n", 0, a) + 1 : a]
     return lead[: len(lead) - len(lead.lstrip())]
@@ -230,7 +219,7 @@ def _render(text, region, name, inside):
     call = f"{name}({', '.join(s.name for s in capture.args)})"
     pad = _indent(text, a)
     inside.extend((x, x + 6, b"return 1") for x in exits)
-    body = _splice(text, a + 1, b - 1, inside).replace(b"\n" + pad, b"\n")
+    body = splice(text, a + 1, b - 1, inside).replace(b"\n" + pad, b"\n")
     declarations = b"".join(b"\n  " + text[l:r].strip() for l, r in capture.temps)
     head = (
         b"static inline __attribute__((always_inline)) "
@@ -279,4 +268,4 @@ def rewrite(unit):
     for fd in unit.functions:
         if contracts.eligible(unit, fd):
             edits.extend(_plan(unit, fd, taken, checks.get(fd, [])))
-    return _splice(unit.text, 0, len(unit.text), edits)
+    return splice(unit.text, 0, len(unit.text), edits)

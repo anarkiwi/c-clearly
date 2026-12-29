@@ -1,0 +1,236 @@
+"""Byte edits for independent control regions that retain lexical scopes."""
+
+import re
+
+from pycparser import c_ast as c
+
+from . import query as q
+from .flow import without_dead_initializers
+from .source import plain_body
+from .front import Opaque
+from .spelling import comments
+
+
+def _span(unit, node):
+    info = unit.info(node)
+    if info and all(
+        loc and not loc.macro and loc.file == unit.path for loc in (info.begin, info.end)
+    ):
+        return info.begin.offset, info.end.offset + info.end.toklen
+    return None
+
+
+def _conditional(text):
+    """A directive, including a digraph or trigraph introducing it."""
+    return b"#" in text or b"%:" in text or b"??=" in text
+
+
+def _header(unit, st):
+    """Parenthesized condition as spelled, without declarations or compound literals."""
+    guard, arm = _span(unit, st), _span(unit, st.iftrue)
+    if not guard or not arm:
+        return None
+    head = unit.text[guard[0] : arm[0]]
+    match = re.fullmatch(rb"if\s*(\(.*\))\s*", head, re.S)
+    if (
+        not match
+        or _conditional(head)
+        or b"{" in head
+        or b"<%" in head
+        or not q.outside_macros(unit, st.cond)
+    ):
+        return None
+    return match[1]
+
+
+def _else_if(unit, st):
+    """Remove an empty scope around a single braced conditional, retaining comments."""
+    arm = st.iffalse
+    body = q.statements(arm)
+    if not isinstance(arm, c.Compound) or len(body) != 1 or not isinstance(body[0], c.If):
+        return
+    inner = body[0]
+    block, child = _span(unit, arm), _span(unit, inner)
+    if not block or not child or inner.iffalse or not isinstance(inner.iftrue, c.Compound):
+        return
+    start, end = block
+    text = unit.text
+    if (
+        text[start : start + 1] != b"{"
+        or text[end - 1 : end] != b"}"
+        or _conditional(text[start:end])
+    ):
+        return
+    for lo, hi in ((start + 1, child[0]), (child[1], end - 1)):
+        gap = text[lo:hi]
+        at = 0
+        for comment in comments(gap):
+            if gap[at : comment.start()].strip():
+                return
+            at = comment.end()
+        if gap[at:].strip():
+            return
+    yield start, start + 1, b" "
+    yield end - 1, end, b""
+
+
+def _unelse(unit, st):
+    """Remove only the keyword. Both arms keep their braces and declarations."""
+    while isinstance(st.iffalse, c.If):
+        body = q.statements(st.iftrue)
+        if not body or not isinstance(body[-1], q.JUMPS) or not _header(unit, st):
+            return
+        inner = st.iffalse
+        if not _span(unit, inner) or _conditional(
+            unit.text[_span(unit, st)[0] : _span(unit, inner)[0]]
+        ):
+            return
+        st = inner
+    body = q.statements(st.iftrue)
+    if (
+        not st.iffalse
+        or not body
+        or not isinstance(body[-1], q.JUMPS)
+        or isinstance(st.iffalse, c.Goto)
+    ):
+        return
+    left, right = _span(unit, st.iftrue), _span(unit, st.iffalse)
+    if not left or not right or not _header(unit, st) or _conditional(unit.text[slice(*left)]):
+        return
+    gap = unit.text[left[1] : right[0]]
+    for comment in comments(gap):
+        if b"\n" not in gap[comment.end() :]:
+            return
+        gap = gap[: comment.start()] + b" " * len(comment.group()) + gap[comment.end() :]
+    pattern = rb"\s*else\s*" if isinstance(st.iftrue, c.Compound) else rb"\s*;\s*else\s*"
+    if re.fullmatch(pattern, gap):
+        pos = left[1] + gap.index(b"else")
+        yield pos, pos + 4, b""
+
+
+def _nested(unit, st):
+    """A single inner guard with no other tokens in its containing block."""
+    body = q.statements(st.iftrue)
+    if len(body) != 1 or not isinstance(body[0], c.If):
+        return None
+    inner = body[0]
+    outer, child = _span(unit, st.iftrue), _span(unit, inner)
+    if not outer or not child or inner.iffalse or not isinstance(inner.iftrue, c.Compound):
+        return None
+    if (
+        unit.text[outer[0] : child[0]].strip() != b"{"
+        or unit.text[child[1] : outer[1]].strip() != b"}"
+    ):
+        return None
+    return inner
+
+
+def _guards(unit, st, merged):
+    """Join a maximal chain using short-circuit evaluation in source order."""
+    if not isinstance(st.iftrue, c.Compound) or not _nested(unit, st):
+        return
+    terms = []
+    current = st
+    while current is not None:
+        term = _header(unit, current)
+        if not term or b"setjmp" in term:
+            break
+        terms.append(term)
+        merged.add(current)
+        last = current
+        current = _nested(unit, current)
+    if len(terms) > 1:
+        start, end = _span(unit, st)
+        a, b = _span(unit, last.iftrue)
+        if not _conditional(unit.text[start:end]):
+            yield start, a, b"if (" + b" && ".join(terms) + b") "
+            yield b, end, b""
+
+
+def _tail(unit, arm):
+    """A plain assignment or call followed by a guarded jump to a label."""
+    items = q.statements(arm)
+    if len(items) != 2 or not isinstance(items[0], (c.Assignment, c.FuncCall)):
+        return None
+    guard = items[-1]
+    if not (
+        isinstance(guard, c.If)
+        and not guard.iffalse
+        and isinstance(guard.cond, c.ID)
+        and isinstance(guard.iftrue, c.Goto)
+        and isinstance(guard.iftrue.name, str)
+        and q.outside_macros(unit, guard)
+    ):
+        return None
+    span, block = _span(unit, guard), _span(unit, arm)
+    if not span or not block or not re.fullmatch(rb";\s*}", unit.text[span[1] : block[1]]):
+        return None
+    text = unit.text[span[0] : span[1] + 1]
+    if not re.fullmatch(rb"if\s*\(\s*\w+\s*\)\s*goto\s+\w+;", text):
+        return None
+    return guard, span[0], span[1] + 1
+
+
+def _trim(text, start, end):
+    """Include the preceding line break when a jump occupies its own line."""
+    newline = text.rfind(b"\n", 0, start)
+    if (
+        newline >= 0
+        and not text[newline:start].strip()
+        and b"\n" in text[end : text.find(b"}", end)]
+    ):
+        return newline - int(newline > 0 and text[newline - 1] == 13)
+    return start
+
+
+def _common_exit(unit, st):
+    """Test the identical exit once after either arm assigns the result."""
+    left, right = _tail(unit, st.iftrue), _tail(unit, st.iffalse)
+    if not left or not right or not q.equal(left[0], right[0], unit) or not _header(unit, st):
+        return
+    text = unit.text
+    begin, end = _span(unit, st)
+    if _conditional(text[begin:end]):
+        return
+    yield _trim(text, *left[1:]), left[2], b""
+    pad = text[right[2] : end - 1] or b" "
+    yield _trim(text, *right[1:]), end, text[right[2] : end] + pad + text[right[1] : right[2]]
+
+
+def _initializers(unit, fd, analysis):
+    """Erase only a literal or parameter initializer with no reaching use."""
+    if _conditional(unit.text[slice(*_span(unit, fd.body))]):
+        return
+    prepared = without_dead_initializers(analysis)
+    if prepared is fd:
+        return
+    for old, new in zip(q.statements(fd.body), q.statements(prepared.body)):
+        if old is new:
+            continue
+        loc = unit.info(old).loc
+        if loc and loc.file == unit.path and not loc.macro and (span := _span(unit, old)):
+            a, b = loc.offset + loc.toklen, span[1]
+            if re.fullmatch(rb"\s*=\s*\w+", unit.text[a:b]):
+                yield a, b, b""
+
+
+def edits(unit, fd, analysis):
+    """Yield disjoint source edits using proof from this function alone."""
+    if not plain_body(unit, fd):
+        return
+    yield from _initializers(unit, fd, analysis)
+    merged = set()
+    for parent in q.walk(fd.body, (*q.TYPES, c.BinaryOp, c.FuncCall, c.Decl, c.Assignment, Opaque)):
+        if not isinstance(parent, c.Compound):
+            continue
+        for st in q.statements(parent):
+            if not isinstance(st, c.If) or st in merged:
+                continue
+            if st.iffalse is None:
+                yield from _guards(unit, st, merged)
+            else:
+                if removed := list(_unelse(unit, st)):
+                    yield from removed
+                else:
+                    yield from _else_if(unit, st)
+                    yield from _common_exit(unit, st)

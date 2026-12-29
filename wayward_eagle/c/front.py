@@ -5,7 +5,6 @@ are no nodes: each node's :class:`Info` holds what clang knows of them."""
 
 from __future__ import annotations
 
-import functools
 import pathlib
 import platform
 import re
@@ -17,7 +16,18 @@ import ziglang
 from pycparser import c_ast, c_parser
 
 from .query import clone
-from .spelling import BUILTIN_MACROS, C89, STATEMENTS, deepest, unchain, types_of, whole_definition
+from .spelling import (
+    BUILTIN_MACROS,
+    C89,
+    CALL,
+    STATEMENTS,
+    attribute,
+    deepest,
+    parsed_type,
+    unchain,
+    types_of,
+    whole_definition,
+)
 
 ZIG = pathlib.Path(ziglang.__file__).parent
 #: The targets :func:`dump` parses for: the host, and one whose ``int`` is 16 bits wide.
@@ -164,18 +174,13 @@ def dump(path, args=(), target=HOST, *, source=None):
     return run.stdout
 
 
-@functools.cache
-def _parser():
-    return c_parser.CParser()
-
-
 class Types:  # pylint: disable=too-few-public-methods
     """C type spellings clang prints, as ``c_ast`` type trees parsed by pycparser as type
     names with the translation unit's typedef names declared; a spelling pycparser cannot
     parse (a GNU extension type) is an ``IdentifierType`` of it."""
 
     def __init__(self):
-        self.typedefs, self.cache = list(BUILTIN), {}
+        self.typedefs, self.cache = set(BUILTIN), {}
 
     def tree(self, spelling):
         """A fresh ``c_ast`` type tree of ``spelling`` with no declarator name."""
@@ -185,17 +190,8 @@ class Types:  # pylint: disable=too-few-public-methods
         """The one ``c_ast`` type tree of ``spelling`` every caller gets: to read, not change."""
         got = self.cache.get(spelling)
         if got is None:
-            heads = "".join(f"typedef int {t};\n" for t in self.typedefs if t in spelling)
-            try:
-                ast = _parser().parse(f"{heads}void __t(void) {{ sizeof({spelling}); }}")
-                got = ast.ext[-1].body.block_items[0].expr
-            except c_parser.ParseError:
-                got = None
-            if isinstance(got, c_ast.Typename):
-                got = got.type
-            else:
-                got = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType([spelling]))
-            self.cache[spelling] = got
+            names = self.typedefs.intersection(re.findall(r"\w+", spelling))
+            got = self.cache[spelling] = parsed_type(spelling, tuple(sorted(names)))
         return got
 
 
@@ -229,7 +225,7 @@ class Unit:  # pylint: disable=too-many-instance-attributes
         self.path, self.ast, self.sema, self.symbols, self.target = path, ast, sema, symbols, target
         self.macros, self.types = macros or {}, types or Types()
         self.functions = [d for d in ast.ext if isinstance(d, c_ast.FuncDef)]
-        self._text, self.c99, self.retyped = None, True, set()
+        self._text, self.c99, self.retyped, self.flags = None, True, set(), ()
 
     @property
     def text(self):
@@ -331,7 +327,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         self._range(j)
         kind = j.get("kind")
         if kind == "TypedefDecl":
-            self.types.typedefs.append(j["name"])
+            self.types.typedefs.add(j["name"])
         elif kind in ("FunctionDecl", "VarDecl", "ParmVarDecl", "EnumConstantDecl"):
             self._symbol(j)
         for k in j.get("inner", ()):
@@ -410,7 +406,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
     def _outermost(self, node, outer):
         """Record each child of ``node`` that is the whole expansion of an object-like macro
         ``node`` is not inside (``outer`` the expansion ``node`` is, if any) by its name."""
-        for _, c in node.children():
+        for c in node:
             ci = self.sema.get(c)
             if ci is None:
                 self._outermost(c, outer)
@@ -436,13 +432,13 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
     def _function_like(self, loc):
         """Whether the macro named at ``loc`` is invoked with arguments."""
         text = self.texts[loc.file]
-        return text[loc.offset + loc.toklen :].lstrip()[:1] == b"("
+        return bool(CALL.match(text, loc.offset + loc.toklen))
 
-    def unit(self, data):
+    def unit(self, declarations):
         """The ``c_ast`` declarations of the JSON translation unit ``data`` that its main
         file spells."""
         ext = []
-        for j in data.get("inner", ()):
+        for j in declarations:
             if self._main(j):
                 ext += self.external(j)
             else:
@@ -469,7 +465,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
             for k in j.get("inner", ()):
                 self.skip(k)
             tree = named(self.types.tree(_type(j).qual), j["name"])
-            self.types.typedefs.append(j["name"])
+            self.types.typedefs.add(j["name"])
             node = c_ast.Typedef(j["name"], [], ["typedef"], tree)
             self.info(node, j, rng)
             return [node]
@@ -514,8 +510,9 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
     def attributes(self, attrs):
         """``c_ast`` attribute specifiers of JSON attribute nodes, as spelled in the source."""
         out = [
-            c_ast.Attribute(self.token(rng[2]) or a["kind"][: -len("Attr")].lower(), None, None)
+            attribute(self.token(rng[2]) or a["kind"][:-4].lower(), rng[2], rng[4], self.texts)
             for a, rng in attrs
+            if not a.get("inherited") and not a.get("implicit")
         ]
         return [c_ast.AttributeSpecifier(out)] if out else []
 
@@ -974,17 +971,22 @@ def load_source(source, include=(), args=(), target=HOST):
     return _load("<stdin>", include, ("-x", "c", *args), target, data)
 
 
+class _Dump(msgspec.Struct):
+    inner: list[msgspec.Raw]
+
+
 def _load(path, include, args, target, source):
     flags = [*(f"-I{d}" for d in include), *args]
     raw = dump(path, flags, target) if source is None else dump("-", flags, target, source=source)
-    data = msgspec.json.decode(raw)
+    data = msgspec.json.decode(raw, type=_Dump)
     del raw
     imp = _Import(path)
     if source is not None:
         imp.texts[path] = source
-    ext = imp.unit(data)
+    ext = imp.unit(map(msgspec.json.decode, data.inner))
     unit = Unit(path, c_ast.FileAST(ext), imp.sema, imp.symbols, target, imp.macros, imp.types)
     unit._text = source  # pylint: disable=protected-access
-    unit.c99 = not any(a in C89 for a in args)
+    unit.flags = tuple(flags)
+    unit.c99 = not any(a in C89 for a in flags)
     unit.retyped = imp.retyped
     return unit

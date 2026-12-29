@@ -2,9 +2,12 @@
 
 Lowers the cognitive complexity (SonarSource's metric, as clang-tidy's
 `readability-function-cognitive-complexity` counts it) of C functions, as pycparser `c_ast`,
-keeping what each function does. Each rewrite is made only where it
-lowers the cost. `wayward-eagle reduce FILE.c [-o OUT.c] [-I DIR]` reduces every function of
-a C file.
+keeping what each function does.
+
+```sh
+wayward-eagle reduce FILE.c [-o OUT.c] [-I DIR]
+wayward-eagle reduce src/*.c --out-dir out/reduced -j 4
+```
 
 ```python
 from wayward_eagle import c
