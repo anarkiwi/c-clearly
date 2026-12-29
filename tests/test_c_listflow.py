@@ -46,6 +46,9 @@ def test_leaving_a_list_counts_every_way_out(cc):
     graph = flow.Graph(items)
     arm = stmt.children(stmt.children(items[0])[0][0])[0]
     assert graph.leaving(arm) == {"v1"}
+    assert graph.leaving(arm, {"v1", "unseen"}) == {"v1"}
+    assert not graph.leaving(arm, {"v2", "unseen"})
+    assert "unseen" not in graph.bits
     loop = cc.items("for (;;) { w(v2); if (p) { v2 = 1; } }")
     arm = stmt.children(stmt.children(loop[0])[0][1])[0]
     assert "v2" in flow.Graph(loop).leaving(arm)

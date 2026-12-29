@@ -53,24 +53,15 @@ def _opaque(e):
 
 
 def _held(graph, made, local):
-    """``[{pair}]`` of the pairs that hold into each node of ``graph`` (``made``: the pair
+    """``{node: {pair}}`` of the pairs that hold into each goto of ``graph`` (``made``: the pair
     each node's copy makes, :func:`_pair`, or None): made by a copy, lost at a store to
     either variable and, for one with a file-scope variable, at any :func:`_opaque`
     evaluation."""
-    pairs = {p: bit for bit, p in enumerate(sorted({p for p in made if p}, key=sorted))}
-    gen, kill = [0] * len(graph.succ), [0] * len(graph.succ)
-    for n, e in enumerate(graph.expr):
-        if e is None:
-            continue
-        hidden = _opaque(e)
-        for p, bit in pairs.items():
-            if graph.store[n] & graph.mask(p) or (hidden and p - local):
-                kill[n] |= 1 << bit
-        if made[n] is not None:
-            gen[n] |= 1 << pairs[made[n]]
-            kill[n] &= ~(1 << pairs[made[n]])
-    ins = graph._must(gen, kill, (1 << len(pairs)) - 1)  # pylint: disable=protected-access
-    return [{p for p, bit in pairs.items() if m >> bit & 1} for m in ins]
+    pairs = sorted({p for p in made if p}, key=sorted)
+    hidden = sum(1 << k for k, p in enumerate(pairs) if p - local)
+    ins = graph.holding(made, pairs, hidden, _opaque)
+    jumps = graph._gotos  # pylint: disable=protected-access
+    return {n: {p for k, p in enumerate(pairs) if ins[n] >> k & 1} for n, _ in jumps}
 
 
 def retargeted(items, types, outer=None, stops=None):

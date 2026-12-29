@@ -46,6 +46,21 @@ an `else if`, an `else` and a `goto` one. A function is
 
 Every rewrite of step 3 lowers the cost, so each terminates.
 
+## Extraction search
+
+Each nested list has an upper bound on its saving, the difference between its cost
+at the current depth and its cost at depth zero. The search tries larger bounds first
+and breaks ties in source preorder. A cut changes the bound of its ancestors. Lists
+outside that path keep their bounds, but their inputs and outputs are checked against
+the current function whenever they compete for the next cut.
+
+No external jump enters an extracted list. Its entry vertex can therefore represent
+the call, the optional assignment of its result, and all exits selected by the result.
+The search clears liveness bits whose last supporting read or edge may have gone,
+working back to the definitions. It then propagates live reads from the affected
+vertices until stable. Clearing first prevents a cycle from retaining a deleted use.
+Lists shared between parents use a fresh search after substitution at every occurrence.
+
 ## Refinement
 
 `refine.refined` rewrites each statement list, nested lists first:

@@ -276,7 +276,7 @@ class Folder:  # pylint: disable=too-few-public-methods
 
     def _once(self, items):
         graph = Graph(items, self.stops)
-        before = q.cognitive(braced(items))
+        before = None
         every = list(positions(items))
         owners = {}
         for lst, i, st in every:
@@ -290,8 +290,16 @@ class Folder:  # pylint: disable=too-few-public-methods
             new = q.replaced(
                 site.expr, lambda n, s=site: copy.deepcopy(s.value) if n is s.read else None
             )
+            if _nodes(new) > self.size:
+                continue
             got = _edited(items, site, new)
-            if _nodes(new) <= self.size and q.cognitive(braced(got)) <= before:
+            # Moving a branch-free expression to an identifier cannot add
+            # nesting or change a sequence of logical operators.
+            if not q.cognitive(site.value):
+                return got
+            if before is None:
+                before = q.cognitive(braced(items))
+            if q.cognitive(braced(got)) <= before:
                 return got
         return None
 

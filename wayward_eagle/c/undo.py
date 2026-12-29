@@ -19,9 +19,12 @@ def undone(items, types, outer=None):
     its arms (on an unsigned, non-``volatile`` object: :func:`safe`) rid of both, the undo
     put at the end of each other arm falling off its end, at every depth; ``types``: the
     locals' type trees, ``outer``: file-scope declarators (``{name: declarator}``) or None."""
-    known = {**(outer or {}), **types}
+    return _undo(items, {**(outer or {}), **types})
+
+
+def _undo(items, known):
     out = []
-    for st in mapped(items, lambda sub: undone(sub, types, outer)):
+    for st in mapped(items, lambda sub: _undo(sub, known)):
         got = _cancelled(out[-1], st, known) if out and isinstance(out[-1], c_ast.If) else None
         if got is None:
             out.append(st)

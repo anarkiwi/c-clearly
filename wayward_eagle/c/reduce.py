@@ -21,7 +21,7 @@ from .derive import derivable, derived
 from .naming import named
 from .recut import recut as cut_again
 from .lockstep import lockstepped
-from .extract import STATUS, At, Piece, _extraction, _kinds, ending, extracted
+from .extract import STATUS, At, Piece, call_sites, _extraction, _kinds, ending, extracted
 from .finish import finished
 from .fold import folded
 from .front import Opaque
@@ -34,7 +34,7 @@ from .stmt import (
     LABELS,
     arms,
     assigned,
-    assigned_first,
+    unassigned,
     block,
     braced,
     call,
@@ -395,55 +395,84 @@ def declare(items, types):
     return _declare(items, sorted(used, key=order), types)
 
 
+def _locations(items, names):
+    """Statement indices of each use, and names confined to a single child list
+    where every read follows a definition."""
+    users = {}
+    for i, st in enumerate(items):
+        for v in names_in([st]):
+            users.setdefault(v, []).append(i)
+    down = {}
+    singles = {}
+    for v in names:
+        if len(users[v]) == 1:
+            singles.setdefault(users[v][0], set()).add(v)
+    for i, group in singles.items():
+        st = items[i]
+        spare = group - own(st)
+        if not spare:
+            continue
+        lists = children(st)
+        within = [names_in(sub) & spare for sub in lists]
+        counts = Counter(v for group in within for v in group)
+        for sub, group in zip(lists, within):
+            exclusive = {v for v in group if counts[v] == 1}
+            if exclusive:
+                for v in exclusive - unassigned(sub, exclusive):
+                    down[v] = id(sub)
+    return users, down
+
+
 def _declare(items, names, types):
-    """``items`` declaring variables ``names`` (:func:`declare`)."""
+    """Declare variables in the smallest list that owns their definitions and reads."""
+    users, where = _locations(items, names)
     here, down = [], {}
     for v in names:
-        users = [st for st in items if v in names_in([st])]
-        if len(users) == 1 and v not in own(users[0]):
-            subs = [sub for sub in children(users[0]) if v in names_in(sub)]
-            if len(subs) == 1 and assigned_first(subs[0], v):
-                down.setdefault(id(users[0]), {}).setdefault(id(subs[0]), []).append(v)
-                continue
-        here.append(v)
+        if v in where:
+            down.setdefault(where[v], []).append(v)
+        else:
+            here.append(v)
     out = list(items)
-    for i, st in enumerate(out):
-        if id(st) in down:
-            subs = down[id(st)]
-            lists = [_declare(s, subs[id(s)], types) if id(s) in subs else s for s in children(st)]
-            out[i] = rebuild(st, lists)
+    for i, st in enumerate(items):
+        subs = children(st)
+        if any(id(s) in down for s in subs):
+            out[i] = rebuild(
+                st, [_declare(s, down[id(s)], types) if id(s) in down else s for s in subs]
+            )
+    return _placed(out, here, users, types)
+
+
+def _placed(out, here, users, types):
+    """Initialize each variable where it is first assigned when that is safe."""
+    if not here:
+        return out
+    missing = unassigned(out, here)
+    stores = Counter()
+    if any("const" in (types[v].quals or ()) for v in here):
+        stores.update(
+            getattr(q.variable(q.stored(n)), "name", None) for st in out for n in q.walk(st)
+        )
     starts = []
     for v in here:
-        first = next((i for i, st in enumerate(out) if v in names_in([st])), None)
-        st = out[first] if first is not None else None
+        first = users[v][0]
+        st = out[first]
         d = _declared(types[v], v)
-        if _initializes(st, v) and assigned_first(out, v):
+        if _initializes(st, v) and v not in missing:
             d.init, d.coord = st.rvalue, st.coord
             out[first] = d
         elif (
             LOOP_DECLS.get()
             and isinstance(st, c_ast.For)
             and _initializes(st.init, v)
-            and _alone(out, st, v)
+            and len(users[v]) == 1
         ):
             d.init = st.init.rvalue
             out[first] = c_ast.For(c_ast.DeclList([d]), st.cond, st.next, st.stmt, st.coord)
         else:
             starts.append(d)
-        if d.init is None or _stores(out, v) > 1:
+        if d.init is None or stores[v] > 1:
             _unqualified(d, "const")
     return starts + out
-
-
-def _stores(items, v):
-    """How many places in ``items`` store to variable ``v``, an initialized declaration of it
-    among them."""
-    return sum(
-        (isinstance(c, c_ast.Decl) and c.name == v and c.init is not None)
-        or getattr(q.variable(q.stored(c)), "name", None) == v
-        for st in items
-        for c in q.walk(st)
-    )
 
 
 def _unqualified(d, qual):
@@ -451,11 +480,6 @@ def _unqualified(d, qual):
     d.type.quals = [x for x in d.type.quals if x != qual]
     if isinstance(d.type, c_ast.TypeDecl):
         d.quals = [x for x in d.quals if x != qual]
-
-
-def _alone(items, st, v):
-    """Whether ``st`` is the only statement of ``items`` mentioning ``v``."""
-    return [x for x in items if v in names_in([x])] == [st]
 
 
 def _initializes(st, v):
@@ -638,9 +662,10 @@ def _reduce(fd, taken, context):
         pieces.append(Piece(name, names, [call(sec, names) for sec in secs]))
     out = []
     for p in pruned(derived(pieces, name, defs), name, set(types)):
-        mine = {v: t for v, t in types.items() if v not in p.args}
+        mine = {v: types[v] for v in names_in(p.items) - set(p.args) if v in types}
         items = _clean(declare(p.items, mine))
-        unread = [a for a in p.args if a not in names_in(items)]
+        used = names_in(items)
+        unread = [a for a in p.args if a not in used]
         items = [c_ast.Cast(_void(), c_ast.ID(a)) for a in unread] + items
         decl = fd.decl if p.name == name else _signature(p.name, p.args, p.ret, types, status)
         out.append(c_ast.FuncDef(decl, None, braced(items)))
@@ -734,19 +759,14 @@ def _code(st):
     return None
 
 
-def _sole_site(pieces, x):
-    """``(piece index, frames)`` of status piece ``x``'s one call, its status site reached
-    through ``if`` arms (:func:`_frames`), where its returns are 0 and 1 alone; else None."""
-    sites = [(j, _frames(p.items, x.name)) for j, p in enumerate(pieces)]
-    sites = [(j, f) for j, f in sites if f is not None]
-    calls = sum(
-        isinstance(n, c_ast.FuncCall) and q.callee(n) == x.name
-        for p in pieces
-        for st in p.items
-        for n in q.walk(st)
-    )
+def _sole_site(pieces, x, callers):
+    """Index and frames for the only status test of a piece returning 0 or 1."""
+    if len(callers[x.name]) != 1:
+        return None
+    j = callers[x.name][0]
+    frames = _frames(pieces[j].items, x.name)
     codes = {_code(n) for st in x.items for n in q.walk(st) if isinstance(n, c_ast.Return)}
-    return sites[0] if len(sites) == 1 and calls == 1 and not codes - {0, 1} else None
+    return (j, frames) if frames and not codes - {0, 1} else None
 
 
 def joined(pieces, fn):
@@ -756,7 +776,10 @@ def joined(pieces, fn):
 
     def once(pieces):
         status = [k for k, x in enumerate(pieces) if x.ret == STATUS]
-        return first_of(lambda k: _join(pieces, k, fn), status)
+        if not status:
+            return None
+        callers = call_sites(pieces, (pieces[k].name for k in status))
+        return first_of(lambda k: _join(pieces, k, fn, callers), status)
 
     return settled(once, list(pieces)) if fn.void else list(pieces)
 
@@ -782,11 +805,11 @@ def _moved(items, join, inner):
     return not goes or all(map(is_site, join if goes > 1 else join[inner:]))
 
 
-def _join(pieces, k, fn):
+def _join(pieces, k, fn, callers):
     """``pieces`` with status piece ``k`` calling the code at its join: what follows its site
     to its caller's end runs in place of each ``return 0``, it returns nothing and its site is
     the call and a return, the join's live variables its parameters; None where it cannot."""
-    x, site = pieces[k], _sole_site(pieces, pieces[k])
+    x, site = pieces[k], _sole_site(pieces, pieces[k], callers)
     if site is None or pieces[site[0]].ret is not None:
         return None
     j, frames = site
@@ -801,8 +824,11 @@ def _join(pieces, k, fn):
 
     out = list(pieces)
     out[k] = Piece(x.name, args, _rejoined(x.items, join), None)
-    new = [*lst[:i], call(x.name, args), returning(), *lst[i + 1 :]]
-    out[j] = caller._replace(items=unelsed(swap(caller.items, lst, new)))
+    out[j] = caller._replace(
+        items=unelsed(
+            swap(caller.items, lst, [*lst[:i], call(x.name, args), returning(), *lst[i + 1 :]])
+        )
+    )
     return out
 
 
@@ -810,15 +836,21 @@ def pruned(pieces, top, local=frozenset()):
     """``pieces`` without each parameter a ``static`` piece (not ``top``) never mentions, nor
     its argument in each call of it (:func:`~.listflow.unpassed`, ``local`` the variables)."""
     pieces = list(pieces)
+    callers = call_sites(pieces, (p.name for p in pieces))
+    seen = [names_in(p.items) for p in pieces]
     while True:
         for k, p in enumerate(pieces):
-            gone = {i for i, a in enumerate(p.args) if a not in names_in(p.items)}
+            used = seen[k]
+            gone = {i for i, a in enumerate(p.args) if a not in used}
             if gone and p.name != top:
                 break
         else:
             return pieces
         pieces[k] = p._replace(args=[a for i, a in enumerate(p.args) if i not in gone])
-        pieces = [x._replace(items=unpassed(x.items, p.name, gone, local)) for x in pieces]
+        for i in sorted(set(callers[p.name])):
+            body = unpassed(pieces[i].items, p.name, gone, local)
+            pieces[i] = pieces[i]._replace(items=body)
+            seen[i] = names_in(body)
 
 
 def _void():
