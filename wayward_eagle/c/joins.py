@@ -253,3 +253,29 @@ def _chained(items):
             st = nested(st, _chained)
         out.append(st)
     return out
+
+
+def redundant_elses(unit, fd):
+    """Byte ranges of literal else tokens after braced jumps in a compound statement.
+
+    Editing only the keyword retains both scopes and every expression as spelled.
+    """
+    for parent in q.walk(fd.body, (*q.TYPES, c_ast.BinaryOp, c_ast.FuncCall)):
+        if not isinstance(parent, c_ast.Compound):
+            continue
+        for st in q.statements(parent):
+            if not isinstance(st, c_ast.If) or not all(
+                isinstance(arm, c_ast.Compound) for arm in (st.iftrue, st.iffalse)
+            ):
+                continue
+            body = q.statements(st.iftrue)
+            if not body or not isinstance(body[-1], q.JUMPS):
+                continue
+            left, right = unit.range(st.iftrue)[1], unit.range(st.iffalse)[0]
+            if any(loc is None or loc.macro or loc.file != unit.path for loc in (left, right)):
+                continue
+            start = left.offset + left.toklen
+            gap = unit.text[start : right.offset]
+            if gap.strip() == b"else":
+                pos = start + gap.index(b"else")
+                yield pos, pos + 4

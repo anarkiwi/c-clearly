@@ -24,6 +24,7 @@ from .refine import (
     step_of,
     widened,
 )
+from .undo import step
 from .stmt import apart, block, braced, exprs_replaced, names_in, negate, writes
 
 
@@ -287,3 +288,45 @@ def _sum(a, b, u):
 def _read(n):
     """Whether ``n`` is a variable read (an ``ID``)."""
     return isinstance(n, c_ast.ID)
+
+
+def advanced(analysis, fd):
+    """Fold a local pointer advance into its immediately preceding local load."""
+    items = q.statements(fd.body)
+    out = []
+    for st in items:
+        if out and _advances(analysis, out[-1], st):
+            load = out.pop()
+            ptr = c_ast.UnaryOp("p++", load.rvalue.expr)
+            out.append(c_ast.Assignment("=", load.lvalue, c_ast.UnaryOp("*", ptr), load.coord))
+        else:
+            out.append(st)
+    if len(out) == len(items):
+        return fd
+    return q.replaced(fd, {fd.body: c_ast.Compound(out, fd.body.coord)}.get)
+
+
+def _advances(analysis, load, st):
+    if not (
+        isinstance(load, c_ast.Assignment) and load.op == "=" and isinstance(load.lvalue, c_ast.ID)
+    ):
+        return False
+    read = load.rvalue
+    if not (isinstance(read, c_ast.UnaryOp) and read.op == "*" and isinstance(read.expr, c_ast.ID)):
+        return False
+    change = step(st)
+    if change is None or change[1] != 1 or not isinstance(change[0], c_ast.ID):
+        return False
+    unit = analysis.unit
+    ptr, dest = unit.symbol(read.expr), unit.symbol(load.lvalue)
+    return (
+        ptr is not None
+        and dest is not None
+        and ptr is not dest
+        and ptr is unit.symbol(change[0])
+        and ptr.node is not None
+        and isinstance(ptr.node.type, c_ast.PtrDecl)
+        and q.outside_macros(unit, load)
+        and q.outside_macros(unit, st)
+        and {ptr.id, dest.id} <= analysis.flow.own
+    )
