@@ -5,7 +5,7 @@ too long (:func:`extracted`), and the ends of functions and loop bodies left by 
 from __future__ import annotations
 
 import copy
-from collections import Counter
+from heapq import heappop, heappush
 from itertools import count
 from typing import Callable, NamedTuple
 
@@ -34,6 +34,7 @@ from .stmt import (
     order,
     settled,
     returning,
+    rebuild,
     size,
     swap,
     voided,
@@ -57,6 +58,17 @@ class Piece(NamedTuple):
     args: list
     items: list
     ret: str | None = None
+
+
+def call_sites(pieces, names):
+    """Indices of pieces containing each call, including repeated sites."""
+    callers = {name: [] for name in names}
+    for j, p in enumerate(pieces):
+        for st in p.items:
+            for callsite in q.calls(st):
+                if (name := q.callee(callsite)) in callers:
+                    callers[name].append(j)
+    return callers
 
 
 #: The jump each kind of exit from a block takes.
@@ -201,12 +213,13 @@ def _extraction(xname, chunk, rest, fn, same=frozenset()):  # pylint: disable=to
     variables live on leaving it, or one and leaves early to elsewhere than its end."""
     rest = rest if isinstance(rest, Rest) else Rest.of(rest)
     at = At(fn.noreturn, codes=fn.status)
+    inside = labels(chunk)
     kinds = _kinds(chunk, at)
-    used = rest.names if rest.graph is None else rest.graph.leaving(chunk)
-    outs = sorted(writes(chunk) & used & fn.local)
-    outside = rest.outside
-    if kinds is None or labels(chunk) & outside or targets(chunk) - labels(chunk):
+    if kinds is None or inside & rest.outside or targets(chunk) - inside:
         return None
+    stores = writes(chunk) & fn.local
+    used = rest.names if rest.graph is None else rest.graph.leaving(chunk, stores)
+    outs = sorted(stores & used)
     if fn.status and not outs and _returns(kinds) and ends_in_jump(chunk, fn.noreturn):
         return _passed(xname, chunk, rest.names, fn)
     kinds -= same
@@ -262,48 +275,215 @@ def _passed(xname, chunk, rest, fn):
     return [c_ast.Return(call(xname, inputs))], piece, None
 
 
-def _best(name, items, fn):
-    """``(block, extraction)`` of the nested block of ``items`` whose extraction
-    (:func:`_extraction`) saves the most cognitive complexity, its call site counted, the
-    first of those saving as much, or None when none saves any. A piece costs what its block
-    does at depth 0, so a block saves at most what its depth adds: the blocks are tried from
-    the most that may be saved down to what one saves."""
-    blocks = list(_blocks(items, 0, frozenset({"return"} if fn.void else ())))
-    most = [cost(chunk, depth) - cost(chunk) for chunk, depth, _ in blocks]
-    seen, uses = Counter(id(chunk) for chunk, _, _ in blocks), (mentions(items), gotos(items))
-    graph, best = None, ((0, 0), None)
-    for k in sorted(range(len(blocks)), key=lambda k: -most[k]):
-        if (most[k], -k) <= best[0]:
-            break
-        chunk, depth, _ = blocks[k]
-        graph = graph or Graph(items, fn.noreturn)
-        if seen[id(chunk)] == 1:
-            rest = Rest(set(uses[0] - mentions(chunk)), set(uses[1] - gotos(chunk)), graph)
+class _Cuts(Graph):
+    """Liveness through successive replacements of single-entry nested lists.
+
+    Each call site is straight-line code with optional outward jumps. Contract
+    it into the old entry vertex. The original spans then still identify the
+    vertices of every enclosing or disjoint list.
+    """
+
+    def __init__(self, items, stops):
+        self.context = {}
+        super().__init__(items, stops)
+
+    def _list(self, items, nxt, brk, cont, fall):
+        self.context[id(items)] = nxt, brk, cont, fall
+        return super()._list(items, nxt, brk, cont, fall)
+
+    def _exits(self, key, site):
+        """Successors of the call, including jumps for returned status codes."""
+        nxt, brk, cont, _ = self.context[key]
+        destinations = {c_ast.Return: 0, c_ast.Break: brk, c_ast.Continue: cont}
+        exits = set()
+        for st in site:
+            if isinstance(st, c_ast.If):
+                exits.add(destinations[type(block(st.iftrue)[0])])
+            elif type(st) in destinations:
+                exits.add(destinations[type(st)])
+                break
+            elif self.stops(st):
+                break
         else:
-            rest = Rest.of(apart(items, chunk, []))._replace(graph=graph)
-        got = _extraction(name, chunk, rest, fn, blocks[k][2])
-        if got is not None:
-            saved = cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth), -k
-            if saved > best[0]:
-                best = saved, (chunk, got)
-    return best[1]
+            exits.add(nxt)
+        return exits
+
+    def contract(self, chunk, site):
+        """Replace a chunk with its generated call and jumps."""
+        live, back = self.live(), self.predecessors()
+        key = id(chunk)
+        lo, hi = self.span[key]
+        entry = self.at[key, 0]
+        exits = self._exits(key, site)
+        # Only the first statement reads inputs. Subsequent tests read the
+        # status variable assigned by it.
+        gen = self.mask(q.reads(site[0]))
+        kill = self.mask(writes(site))
+        lost = kill
+        for n in range(lo, hi):
+            lost |= self.gen[n]
+            for s in self.succ[n]:
+                if not lo <= s < hi and s not in exits:
+                    lost |= live[s]
+                back[s].remove(n)
+            self.succ[n] = []
+            self.gen[n] = self.kill[n] = 0
+        for s in exits:
+            back[s].append(entry)
+        self.succ[entry] = list(exits)
+        self.gen[entry], self.kill[entry] = gen, kill
+        self._repair(entry, lost & ~gen)
+
+    def rekey(self, old, new):
+        """Retain the graph positions of a list rebuilt around a call."""
+        self.span[id(new)] = self.span.pop(id(old))
+        self.at[id(new), 0] = self.at.pop((id(old), 0))
+        self.context[id(new)] = self.context.pop(id(old))
+
+    def _repair(self, entry, lost):
+        """Clear possibly unsupported bits back to their definitions before
+        propagating liveness. A cycle cannot keep a deleted use alive."""
+        live, back = self.live(), self.predecessors()
+        todo, dirty = [(entry, lost)], {entry}
+        while todo:
+            n, bits = todo.pop()
+            bits &= live[n] & ~self.gen[n]
+            if bits:
+                dirty.add(n)
+                live[n] &= ~bits
+                todo.extend((p, bits) for p in back[n])
+        pending = list(dirty)
+        while pending:
+            n = pending.pop()
+            out = 0
+            for s in self.succ[n]:
+                out |= live[s]
+            got = self.gen[n] | (out & ~self.kill[n])
+            if live[n] != got:
+                live[n] = got
+                pending.extend(back[n])
+
+
+class _Search:  # pylint: disable=too-many-instance-attributes
+    """Nested lists in preorder. A cut changes only its path to the root."""
+
+    def __init__(self, items, fn):
+        self.fn = fn
+        same = frozenset({"return"} if fn.void else ())
+        self.blocks = [(items, 0, same), *_blocks(items, 0, same)]
+        self.ids = {id(b): i for i, (b, _, _) in enumerate(self.blocks)}
+        self.shared = len(self.ids) != len(self.blocks)
+        self.parents = {}
+        self.end = {}
+        path = []
+        for k, (chunk, depth, _) in enumerate(self.blocks):
+            while len(path) > depth:
+                self.end[path.pop()] = k
+            path.append(k)
+            for i, st in enumerate(chunk):
+                for j, b in enumerate(children(st)):
+                    if b:
+                        self.parents[self.ids[id(b)]] = k, i, j
+        for k in path:
+            self.end[k] = len(self.blocks)
+        self.graph = None
+        self.uses, self.jumps = mentions(items), gotos(items)
+        self.scores = {}
+        self.queue = []
+        for k in range(1, len(self.blocks)):
+            self._offer(k)
+
+    def _offer(self, k):
+        chunk, depth, _ = self.blocks[k]
+        self.scores.pop(k, None)
+        bound = cost(chunk, depth) - cost(chunk)
+        if not bound:
+            return
+        jumps = gotos(chunk)
+        inside = labels(chunk)
+        if not self.shared and (
+            jumps.keys() - inside or any(self.jumps[v] > jumps[v] for v in inside)
+        ):
+            return
+        self.scores[k] = (-bound, k)
+        heappush(self.queue, self.scores[k])
+
+    def _rest(self, chunk):
+        if self.graph is None:
+            self.graph = _Cuts(self.blocks[0][0], self.fn.noreturn)
+        if self.shared:
+            return Rest.of(apart(self.blocks[0][0], chunk, []))._replace(graph=self.graph)
+        shared = {v for v, n in mentions(chunk).items() if self.uses[v] > n}
+        return Rest(shared, set(), self.graph)
+
+    def best(self, name):
+        """First maximum saving, testing blocks by decreasing depth contribution."""
+        best, got, checked = (0, 0), None, []
+        while self.queue:
+            score, k = self.queue[0]
+            if (-score, -k) <= best:
+                break
+            candidate = heappop(self.queue)
+            if self.scores.get(k) is not candidate:
+                continue
+            checked.append(candidate)
+            chunk, depth, same = self.blocks[k]
+            take = _extraction(name, chunk, self._rest(chunk), self.fn, same)
+            if take is not None:
+                saved = cost(chunk, depth) - cost(take[1].items) - cost(take[0], depth), -k
+                if saved > best:
+                    best, got = saved, (chunk, take)
+        for entry in checked:
+            heappush(self.queue, entry)
+        return got
+
+    def cut(self, chunk, site):
+        """Return a new root after replacing a subtree by its call site."""
+        k = self.ids[id(chunk)]
+        self.graph.contract(chunk, site)
+        self.uses.subtract(mentions(chunk))
+        self.uses.update(mentions(site))
+        self.jumps.subtract(gotos(chunk))
+        for i in range(k, self.end[k]):
+            self.scores.pop(i, None)
+        while True:
+            old, depth, same = self.blocks[k]
+            self.blocks[k] = site, depth, same
+            del self.ids[id(old)]
+            self.ids[id(site)] = k
+            if k:
+                self.graph.rekey(old, site)
+                self._offer(k)
+            else:
+                return site
+            k, i, j = self.parents[k]
+            parent = self.blocks[k][0]
+            subs = children(parent[i])
+            subs[j] = site
+            site = parent.copy()
+            site[i] = rebuild(parent[i], subs)
 
 
 def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-locals
     """``([Piece], status variables)`` of function ``name`` (parameters ``args``, returning
     ``ret``) and the functions extracted from it: while above :data:`THRESHOLD`, and for one
-    longer than :data:`SIZE` while one saves any, the block :func:`_best` picks becomes
+    longer than :data:`SIZE` while one saves any, the block :meth:`_Search.best` picks becomes
     ``NAME_xK`` and its call; each in turn."""
     out, temps, k = [], set(), 0
     fn = fn._replace(void=ret is None, params=args, status=ret == STATUS)
     long = size(items) > SIZE
+    search = None
     while long or cost(items) > THRESHOLD:
+        if search is None:
+            search = _Search(items, fn)
         k = next(j for j in count(k + 1) if f"{name}_x{j}" not in fn.taken)
-        best = _best(f"{name}_x{k}", items, fn)
+        best = search.best(f"{name}_x{k}")
         if best is None:
             break
         chunk, (site, piece, tmp) = best
-        items = swap(items, chunk, site)
+        items = swap(items, chunk, site) if search.shared else search.cut(chunk, site)
+        if search.shared:
+            search = None
         inner, more = extracted(
             piece.name, piece.args, ending(piece.items, _ender(piece.ret)), fn, piece.ret
         )

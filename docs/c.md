@@ -186,7 +186,7 @@ Modules the reducer is built from, each over bare `c_ast`:
 
 | Module | What |
 |---|---|
-| `wayward_eagle.c.stmt` | the statement-list API: a body as nested statement lists (`block`, `braced`, `children`, `rebuild`, `remap`, `swap`, `dropped`, `heads`, `reheaded`, `guarded`), what they read and write (`names_in`, `reads_in`, `writes`, `own`, `assigned_first`, `order`), jumps (`ends_in_jump`, `is_jump`), `cost`, and builders (`iff`, `negate`, `call`, `returning`) |
+| `wayward_eagle.c.stmt` | the statement-list API: a body as nested statement lists (`block`, `braced`, `children`, `rebuild`, `remap`, `swap`, `dropped`, `heads`, `reheaded`, `guarded`), what they read and write (`names_in`, `reads_in`, `writes`, `own`, `assigned_first`, `unassigned`, `order`), jumps (`ends_in_jump`, `is_jump`), `cost`, and builders (`iff`, `negate`, `call`, `returning`) |
 | `wayward_eagle.c.volatiles` | which variables are volatile (`named`, `touches`, `involves`, `kinds`, `unit_names`), within the `scope` `reduce_function` opens; every rewrite asks before dropping, moving or passing an access |
 | `wayward_eagle.c.listflow` | the control flow graph of a statement list, keyed by statement position; liveness, available copies (of variables and integer constants), reachability; copy propagation, dead stores and unreached statements dropped |
 | `wayward_eagle.c.fold` | single-use temporaries folded into their use: what expressions read, store and change (`facts`, `clash`), integer types and value ranges of expressions (`Types`, `Bound`), the fold (`Folder`, `folded`) |

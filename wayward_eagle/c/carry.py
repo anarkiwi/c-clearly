@@ -71,6 +71,40 @@ def _literal(e):
     return None
 
 
+class _Sums(Graph):
+    """Index single assignments and their uses for one immutable statement tree."""
+
+    def __init__(self, items, stops):
+        super().__init__(items, stops)
+        self.readers = {}
+        single = {}
+        for n, reads, stores in self.references():
+            for v in reads:
+                self.readers.setdefault(v, []).append(n)
+            for v in stores:
+                single[v] = None if v in single else n
+        self.definitions = {}
+        for lst, i, st in positions(items):
+            v = assigned(st)
+            n = single.get(v)
+            if n is not None and self.heads.get((id(lst), i)) == [n]:
+                self.definitions[v] = n, (id(lst), i), st
+
+    def definition(self, v):
+        """The unique store to v, provided no read can precede it."""
+        if v in self.definitions and not self.live()[self.entry] & self.mask((v,)):
+            return self.definitions[v]
+        return None
+
+    def reads(self, v):
+        """``[(node, expression, read)]`` of each read of ``v``."""
+        return [
+            (n, self.expr[n], r)
+            for n in self.readers.get(v, ())
+            for r in occurrences(self.expr[n], v)
+        ]
+
+
 class Carrier:  # pylint: disable=too-few-public-methods
     """The carry rewrites of a statement list over ``types`` (``{name: type tree}``, updated
     for the variables it widens), widening only ``eligible``; ``ret``, ``outer`` and ``stops``
@@ -87,12 +121,53 @@ class Carrier:  # pylint: disable=too-few-public-methods
         """``items`` with each rewrite that applies made, until none does."""
         return settled(self._once, items)
 
+    def potential(self, items):
+        """Can any rewrite lower the score?
+
+        Widening alone replaces one comparison by another and may insert casts.
+        It saves nodes only by removing an existing cast from a compared operand.
+        Before the first merge or shifted sum, no rewrite introduces an addition,
+        a bitwise OR, or a comparison of an as yet unwidened sum.
+        """
+        sums = {
+            st.lvalue.name: st.rvalue
+            for st in walk(items)
+            if assigned(st) in self.eligible and _binary(st.rvalue, "+")
+        }
+        compared = {}
+        for node in _operators(items):
+            if node.op == ">>" and _word_sum(node) is not None:
+                return True
+            if node.op in ("<", ">"):
+                a, b = (node.left, node.right) if node.op == "<" else (node.right, node.left)
+                if isinstance(a, c_ast.ID) and isinstance(_operand(b), (c_ast.ID, c_ast.Constant)):
+                    compared.setdefault(a.name, []).append(b)
+        candidates = set()
+        for v in sums.keys() & compared.keys():
+            expr = sums[v]
+            for other in compared[v]:
+                if any(q.equal(_operand(other), _operand(x)) for x in (expr.left, expr.right)):
+                    if isinstance(other, c_ast.Cast):
+                        return True
+                    candidates.add(v)
+        for v in candidates:
+            expr = sums[v]
+            for a, b in ((expr.left, expr.right), (expr.right, expr.left)):
+                t = _operand(a)
+                if isinstance(t, c_ast.ID) and t.name in candidates:
+                    if q.reads(b) & candidates or self._byte(b, 0, 1):
+                        return True
+        return False
+
     def _once(self, items):
-        before = q.cognitive(braced(items))
-        graph = Graph(items, self.stops)
+        graph = _Sums(items, self.stops)
+        before = None
         for rule in (self._widen, self._merge, self._shifted):
             for got in rule(graph, items):
-                if q.cognitive(braced(got)) <= before:
+                score = q.cognitive(braced(got))
+                if before is None:
+                    before = q.cognitive(braced(items))
+                if score <= before:
                     return got
         return None
 
@@ -103,29 +178,6 @@ class Carrier:  # pylint: disable=too-few-public-methods
             if b is None or b.lo < lo or b.hi > hi:
                 return False
         return True
-
-    def _definition(self, graph, items, v):
-        """``(node, position, statement)`` of the one store to ``v``, a statement ``v = e``,
-        when no read of ``v`` comes before it, else None."""
-        bit = graph.mask((v,))
-        stores = [n for n, m in enumerate(graph.store) if m & bit]
-        if len(stores) != 1 or graph.live()[graph.entry] & bit:
-            return None
-        for lst, i, st in positions(items):
-            if graph.heads.get((id(lst), i)) == stores and assigned(st) == v:
-                return stores[0], (id(lst), i), st
-        return None
-
-    @staticmethod
-    def _reads(graph, v):
-        """``[(node, expression, read)]`` of each read of ``v``."""
-        bit = graph.mask((v,))
-        return [
-            (n, graph.expr[n], r)
-            for n in range(len(graph.expr))
-            if graph.use[n] & bit
-            for r in occurrences(graph.expr[n], v)
-        ]
 
     def _kept(self, graph, d, n, e):
         """Whether ``e`` (a local or a constant) holds at node ``n`` what it held at node
@@ -179,18 +231,14 @@ class Carrier:  # pylint: disable=too-few-public-methods
     def _widen(self, graph, items):
         """Each byte sum ``x = a + b`` a carry of which is recomputed, widened."""
         for v in sorted(self.eligible - self.widened):
-            got = (
-                self._definition(graph, items, v)
-                if q.spelled(self.types.get(v), "uint8_t")
-                else None
-            )
+            got = graph.definition(v) if q.spelled(self.types.get(v), "uint8_t") else None
             e = got[2].rvalue if got else None
             if not (isinstance(e, c_ast.BinaryOp) and e.op == "+"):
                 continue
             if not (self._byte(e.left) and self._byte(e.right)):
                 continue
             new, carries = {}, 0
-            for n, expr, read in self._reads(graph, v):
+            for n, expr, read in graph.reads(v):
                 carry = self._carry_of(graph, (got[0], n), expr, read, (e.left, e.right))
                 if carry is not None:
                     new[id(carry)], carries = _over(v), carries + 1
@@ -206,7 +254,7 @@ class Carrier:  # pylint: disable=too-few-public-methods
         of a widened sum ``t`` read nowhere else: ``x`` the whole sum, its carry ``x > 0xFF``,
         ``t``'s sum folded into it where that keeps every value and effect."""
         for x in sorted(self.widened):
-            got = self._definition(graph, items, x)
+            got = graph.definition(x)
             pair = self._summed(got[2].rvalue) if got else None
             joined = self._joined(graph, x, *pair[:2]) if pair else None
             if joined is None:
@@ -236,13 +284,13 @@ class Carrier:  # pylint: disable=too-few-public-methods
         """The ``t > 0xFF || x > 0xFF`` of ``x``'s carries, when every carry of ``x`` is one
         and ``t`` is read only in them and in ``cast``, else None."""
         ors, overs = [], 0
-        for _, expr, read in self._reads(graph, x):
+        for _, expr, read in graph.reads(x):
             path = ancestors(expr, read)
             if path and _is_over(path[-1], x):
                 overs += 1
                 if len(path) > 1 and _or_of(path[-2], t, x):
                     ors.append(path[-2])
-        rest = [r for _, _, r in self._reads(graph, t) if r is not cast.expr]
+        rest = [r for _, _, r in graph.reads(t) if r is not cast.expr]
         inside = {id(r) for o in ors for r in occurrences(o, t)}
         if not ors or len(ors) != overs or len(rest) != len(ors):
             return None
@@ -251,8 +299,8 @@ class Carrier:  # pylint: disable=too-few-public-methods
     def _folded(self, items, t, x):
         """``items`` with ``t``'s sum folded into ``x = t + c`` where that keeps every value
         and effect, else None: the sum is exact, so its type does not matter."""
-        graph = Graph(items, self.stops)
-        dt, dx = self._definition(graph, items, t), self._definition(graph, items, x)
+        graph = _Sums(items, self.stops)
+        dt, dx = graph.definition(t), graph.definition(x)
         if dt is None or dx is None or not self._byte(dt[2].rvalue, 0, 0x1FE):
             return None
         value, use = dt[2].rvalue, dx[2]
@@ -289,8 +337,8 @@ class Carrier:  # pylint: disable=too-few-public-methods
     def _halves(self, e):
         """``((H1, L1), (H2, L2))`` of ``(uint16_t)(P1 + P2) >> 8``, each ``P`` a
         ``(uint16_t)H << 8 | L`` of bytes, else None."""
-        total = _shift(e, ">>")
-        if not (isinstance(total, c_ast.BinaryOp) and total.op == "+"):
+        total = _word_sum(e)
+        if total is None:
             return None
         got = [self._pair(p) for p in (total.left, total.right)]
         return None if None in got else tuple(got)
@@ -365,12 +413,40 @@ def _run(items, types, eligible, typed, stops):
         eligible -= partial
 
 
+def _operand(expr):
+    """An operand that _kept can prove stable, ignoring a possible byte conversion."""
+    return expr.expr if isinstance(expr, c_ast.Cast) else expr
+
+
+def _operators(items):
+    """Binary operations in statement heads, including nested statements."""
+    for st in walk(items):
+        for expr in heads(st):
+            yield from (node for node in q.walk(expr, q.TYPES) if isinstance(node, c_ast.BinaryOp))
+
+
+def _binary(expr, op):
+    return isinstance(expr, c_ast.BinaryOp) and expr.op == op
+
+
+def _word_sum(expr):
+    """A shifted addition of two byte joins, before checking their ranges."""
+    total = _shift(expr, ">>")
+    if _binary(total, "+") and _binary(total.left, "|") and _binary(total.right, "|"):
+        return total
+    return None
+
+
 def carried(items, types, eligible, typed=(None, None), stops=None):
     """``items`` with each add-with-carry chain rewritten (:class:`Carrier`; ``typed`` the
     type tree the function returns and ``outer``) where that lowers :func:`_score`, and the
     variables widened; each widening kept only where leaving it out scores worse."""
     eligible = {v for v in eligible if not volatiles.named(v, types)}
+    if not Carrier(types, eligible, *typed, stops).potential(items):
+        return items, set()
     best = _run(items, types, eligible, typed, stops)
+    if best[0] is items:
+        return items, set()
     for v in sorted(best[2]):
         if v in best[2]:
             other = _run(items, types, eligible - {v}, typed, stops)

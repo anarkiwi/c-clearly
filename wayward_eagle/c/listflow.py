@@ -131,6 +131,13 @@ def _facts(e):
     return got
 
 
+def _bits(mask):
+    """Indices of the set bits of a nonnegative mask."""
+    while mask:
+        yield (mask & -mask).bit_length() - 1
+        mask &= mask - 1
+
+
 class Graph:  # pylint: disable=too-many-instance-attributes
     """The control flow graph of statement list ``items``: a node per expression evaluated
     (``expr``), ``succ`` its successors (none after a call ``stops`` holds), node 0 the exit.
@@ -150,6 +157,13 @@ class Graph:  # pylint: disable=too-many-instance-attributes
             self.succ[n] = [self.labels.get(name, 0)]
         self._live = self._wanted = self._copies = self._back = self._reachable = None
 
+    def references(self):
+        """Yield each expression node with the names it reads and stores."""
+        for n, expr in enumerate(self.expr):
+            if expr is not None:
+                reads, _, _, stores = _facts(expr)
+                yield n, reads, stores
+
     def mask(self, names):
         """The mask of variable ``names``."""
         out = 0
@@ -157,16 +171,20 @@ class Graph:  # pylint: disable=too-many-instance-attributes
             out |= 1 << self.bits.setdefault(v, len(self.bits))
         return out
 
-    def names(self, mask):
-        """The variables of ``mask``."""
+    def names(self, mask, restrict=None):
+        """The variables of ``mask``, restricted to the given names if any."""
+        if restrict is not None:
+            return {v for v in restrict if v in self.bits and mask >> self.bits[v] & 1}
         return {v for v, b in self.bits.items() if mask >> b & 1}
 
     def _node(self, e, succ=()):
         self.succ.append(list(succ))
         self.expr.append(e)
-        facts = (frozenset(),) * 4 if e is None else _facts(e)
-        for masks, names in zip((self.use, self.gen, self.kill, self.store), facts):
-            masks.append(self.mask(names))
+        use, gen, kill, store = ((),) * 4 if e is None else _facts(e)
+        self.use.append(self.mask(use))
+        self.gen.append(self.use[-1] if use == gen else self.mask(gen))
+        self.kill.append(self.mask(kill))
+        self.store.append(self.kill[-1] if store == kill else self.mask(store))
         return len(self.succ) - 1
 
     def _list(self, items, nxt, brk, cont, fall):  # pylint: disable=too-many-arguments
@@ -188,8 +206,9 @@ class Graph:  # pylint: disable=too-many-instance-attributes
         if isinstance(st, c_ast.Label):
             self.labels[st.name] = self._node(None, [nxt])
             return self.labels[st.name]
-        n = self._node(heads(st)[0] if heads(st) else None)
-        self.heads[at] = [n] if heads(st) else []
+        parts = heads(st)
+        n = self._node(parts[0] if parts else None)
+        self.heads[at] = [n] if parts else []
         if isinstance(st, c_ast.If):
             self.succ[n] = [self._list(sub, nxt, brk, cont, fall) for sub in children(st)]
         elif isinstance(st, c_ast.Switch):
@@ -237,13 +256,18 @@ class Graph:  # pylint: disable=too-many-instance-attributes
                     self._back[s].append(n)
         return self._back
 
+    def wanted(self):
+        """Bits read along some path before an intervening store."""
+        if self._wanted is None:
+            self._wanted = self._ahead(self.use)
+        return self._wanted
+
     def only_reader(self, d, v):
         """The one node that may read the value node ``d`` stores in variable ``v``, None where
         several do or none does."""
-        if self._wanted is None:
-            self._wanted = self._ahead(self.use)
+        wanted = self.wanted()
         bit, found = self.mask((v,)), None
-        seen, todo = set(), [n for n in self.succ[d] if self._wanted[n] & bit]
+        seen, todo = set(), [n for n in self.succ[d] if wanted[n] & bit]
         while todo:
             n = todo.pop()
             if n in seen:
@@ -254,7 +278,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
                     return None
                 found = n
             if n != d and not self.kill[n] & bit:
-                todo += [s for s in self.succ[n] if self._wanted[s] & bit]
+                todo += [s for s in self.succ[n] if wanted[s] & bit]
         return found
 
     def between(self, d, u, v):
@@ -303,27 +327,27 @@ class Graph:  # pylint: disable=too-many-instance-attributes
                 todo += preds[n]
         return out
 
-    def live_out(self, n):
-        """The variables live out of node ``n``."""
+    def live_out(self, n, restrict=None):
+        """The variables live out of node ``n``, restricted to the given names if any."""
         out, live = 0, self.live()
         for s in self.succ[n]:
             out |= live[s]
-        return self.names(out)
+        return self.names(out, restrict)
 
     def live_in(self, n=None):
         """The variables live into node ``n`` (the entry by default)."""
         return self.names(self.live()[self.entry if n is None else n])
 
-    def leaving(self, items):
+    def leaving(self, items, restrict=None):
         """The variables live wherever control goes on leaving nested statement list
-        ``items``: past its end, or by a jump out of it."""
+        ``items``: past its end, or by a jump out of it. With ``restrict``, only those names."""
         lo, hi = self.span[id(items)]
         live, out = self.live(), 0
         for n in range(lo, hi):
             for s in self.succ[n]:
                 if not lo <= s < hi:
                     out |= live[s]
-        return self.names(out)
+        return self.names(out, restrict)
 
     def copies(self):
         """``[{(v, u)}]`` of the copies ``v = u`` available into each node: on every path to
@@ -331,22 +355,26 @@ class Graph:  # pylint: disable=too-many-instance-attributes
         if self._copies is None:
             made = [copy_of(e) if e is not None else None for e in self.expr]
             pairs = sorted({c for c in made if c is not None}, key=repr)
-            at = {c: k for k, c in enumerate(pairs)}
-            gen = [1 << at[c] if c else 0 for c in made]
-            of = [0] * len(self.bits)
-            for k, pair in enumerate(pairs):
-                for v in filter(self.bits.__contains__, pair):
-                    of[self.bits[v]] |= 1 << k
-            kill = []
-            for s, made_here in zip(self.store, gen):
-                gone = 0
-                while s:
-                    gone |= of[(s & -s).bit_length() - 1]
-                    s &= s - 1
-                kill.append(gone & ~made_here)
-            ins = self._must(gen, kill, (1 << len(pairs)) - 1)
-            self._copies = [{c for k, c in enumerate(pairs) if m >> k & 1} for m in ins]
+            ins = self.holding(made, pairs)
+            self._copies = [{pairs[k] for k in _bits(m)} for m in ins]
         return self._copies
+
+    def holding(self, made, pairs, hidden=0, opaque=None):
+        """Masks over copy pairs guaranteed at each entry. A write kills
+        pairs mentioning its target; an opaque node also kills hidden pairs."""
+        at = {c: k for k, c in enumerate(pairs)}
+        gen = [1 << at[c] if c else 0 for c in made]
+        of = [0] * len(self.bits)
+        for k, pair in enumerate(pairs):
+            for v in filter(self.bits.__contains__, pair):
+                of[self.bits[v]] |= 1 << k
+        kill = []
+        for k, (s, expr) in enumerate(zip(self.store, self.expr)):
+            gone = hidden if hidden and expr is not None and opaque(expr) else 0
+            for v in _bits(s):
+                gone |= of[v]
+            kill.append(gone & ~gen[k])
+        return self._must(gen, kill, (1 << len(pairs)) - 1)
 
     def _must(self, gen, kill, full):
         """``[mask]`` into each node of a forward problem holding on every path from the
@@ -390,7 +418,7 @@ def unstored(items, local, stops=None, outer=None):
             if (
                 assigned(st) in local
                 and not volatiles.named(st.lvalue.name)
-                and st.lvalue.name not in graph.live_out(graph.at[(id(lst), i)])
+                and not graph.live_out(graph.at[(id(lst), i)], (st.lvalue.name,))
             ):
                 if _reads_only(st.rvalue, outer or {}):
                     new[(id(lst), i)] = []
@@ -439,8 +467,7 @@ def propagated(items, types, stops=None):
     avail = graph.copies()
     same = {
         (v, u)
-        for c in avail
-        for v, u in c
+        for v, u in set().union(*avail)
         if v in types
         and (
             fits(types[v], u)
@@ -465,10 +492,11 @@ def _covered(graph, start, pair, avail):
     """Whether every read of ``v`` that copy node ``start`` (``v = u``) reaches has the copy
     available and may read ``u`` instead."""
     v = graph.mask(pair[:1])
+    wanted = graph.wanted()
     seen, todo = set(), list(graph.succ[start])
     while todo:
         n = todo.pop()
-        if n in seen:
+        if n in seen or not wanted[n] & v:
             continue
         seen.add(n)
         if graph.use[n] & v and (pair not in avail[n] or not _safe_copy(graph.expr[n], *pair)):

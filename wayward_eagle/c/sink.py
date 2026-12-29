@@ -5,13 +5,11 @@ falls through to its label, so the ``goto`` leaves and the label goes (docs/rewr
 from __future__ import annotations
 
 import copy
-from collections import Counter
 
 from pycparser import c_ast
 
-from . import query as q
 from .stmt import arms, block, braced, cost, ends_in_jump, is_goto, is_site, mapped, negate
-from .stmt import has_default, labels, rebuild
+from .stmt import has_default, labels, rebuild, gotos as jumps
 
 
 class _Held(ValueError):
@@ -19,19 +17,13 @@ class _Held(ValueError):
     label, or a tail of code for a second path: no tail is put after it."""
 
 
-def _gotos(items, label=None):
-    """The ``goto`` statements (to ``label``, when given) in ``items``, by label."""
-    return Counter(n.name for st in items for n in q.walk(st) if is_goto(n, label))
-
-
 def _placed(tail, placed):
-    """A copy of ``tail`` for one more path, ``placed`` (``{id: tail}``) the tails of code
-    (not :func:`~wayward_eagle.c.stmt.is_site` alone) put on one already: such a tail put on
-    a second holds (:class:`_Held`), each statement of code staying in one place."""
-    if not all(map(is_site, tail)):
-        if id(tail) in placed:
-            raise _Held(tail)
+    """Move the tail to its first path. Only sites can be copied to further paths."""
+    if id(tail) not in placed:
         placed[id(tail)] = tail
+        return tail
+    if not all(map(is_site, tail)):
+        raise _Held(tail)
     return copy.deepcopy(tail)
 
 
@@ -42,7 +34,7 @@ def _sunk(items, tail, label, placed, *, after=None):  # pylint: disable=too-man
     the arm's end does, and a ``goto label`` breaks; a ``switch`` without a ``default`` gets
     one of ``tail``, the path of a value no case names."""
     for j, st in enumerate(items):
-        if _gotos([st], label) or after is not None and _breaks(st):
+        if jumps([st])[label] or after is not None and _breaks(st):
             nested = isinstance(st, (c_ast.If, c_ast.Switch))
             if not nested and labels(items[j + 1 :]):
                 raise _Held(label)
@@ -84,14 +76,14 @@ def sunk(items, depth=0, gotos=None):
     statements before it in its own list gone, the statements between the first of them and
     the label put on each path falling to it (:func:`_sunk`) where no statement of code goes
     on two (:func:`_placed`) and the cost (:func:`~wayward_eagle.c.stmt.cost`) does not rise."""
-    gotos = _gotos(items) if gotos is None else gotos
+    gotos = jumps(items) if gotos is None else gotos
     items = mapped(items, lambda sub: sunk(sub, depth + 1, gotos))
     k = 0
     while k < len(items):
         st = items[k]
         name = st.name if isinstance(st, c_ast.Label) else None
-        before = [i for i in range(k) if _gotos([items[i]], name)] if name else []
-        if not before or sum(_gotos(items[before[0] : k], name).values()) != gotos[name]:
+        before = [i for i in range(k) if jumps([items[i]])[name]] if name else []
+        if not before or jumps(items[before[0] : k])[name] != gotos[name]:
             k += 1
             continue
         i = before[0]

@@ -74,7 +74,7 @@ def test_a_list_two_statements_hold_is_extracted_from_both(cc):
     def args(first, second):
         arms = (("p", first), ("q", second))
         items = [c_ast.If(c_ast.ID(c), stmt.braced(b), stmt.braced([])) for c, b in arms]
-        _, (_, piece, _) = ex._best("f_x1", items, fn)  # pylint: disable=protected-access
+        _, (_, piece, _) = ex._Search(items, fn).best("f_x1")  # pylint: disable=protected-access
         return piece.args
 
     body = "if (p) { w(v1); } if (q) { x(); }"
@@ -110,3 +110,59 @@ def test_put_and_nested(cc):
     loop = next(st for st in items if st.__class__.__name__ == "While")
     emptied = stmt.nested(loop, lambda sub: [])
     assert emptied is not loop and stmt.children(emptied) == [[]] and stmt.children(loop)[0]
+
+
+def _fresh(name, items, fn):
+    """Score every candidate in preorder against an independently rebuilt graph."""
+    # pylint: disable=protected-access
+    graph = ex.Graph(items)
+    score, best = 0, None
+    for chunk, depth, same in ex._blocks(items, same=frozenset({"return"})):
+        rest = ex.Rest.of(stmt.swap(items, chunk, []))._replace(graph=graph)
+        got = ex._extraction(name, chunk, rest, fn, same)
+        if got is None:
+            continue
+        saving = stmt.cost(chunk, depth) - stmt.cost(got[0], depth) - stmt.cost(got[1].items)
+        if saving > score:
+            score, best = saving, (chunk, got)
+    return best
+
+
+def test_incremental_extraction_matches_fresh_graphs(cc):
+    """Contractions preserve liveness and preorder among all remaining choices."""
+    # pylint: disable=protected-access
+    items = cc.items("""
+       v1 = p;
+       while(q) {
+           if (v1) { if (q) { if (p) { v1 = 5; } } }
+           if (k) { if (v1) { w(v1); } if (q) { continue; } }
+           if (v2) { if (k) { if (p) { return; } else { break; } } }
+           if (p) { goto next; }
+           if (v3) { if (p) { v2 = v1; } }
+           next: w(v2);
+       }
+       if (p) { if (q) { if (v1) { w(v2); } } }
+       if (q) { if (p) { w(v1); } }
+       w(v1);
+    """)
+    fn = r.Function(["p", "q"], LOCAL | {"p", "q"}, True)
+    search = ex._Search(items, fn)
+    count = 0
+    while True:
+        name = f"piece{count}"
+        best = search.best(name)
+        fresh = _fresh(name, items, fn)
+        if fresh is None:
+            assert best is None
+            break
+        chunk, (site, piece, _) = best
+        assert chunk is fresh[0]
+        assert cc.text(site) == cc.text(fresh[1][0])
+        assert (piece.args, piece.ret) == (fresh[1][1].args, fresh[1][1].ret)
+        items = search.cut(chunk, site)
+        rebuilt = ex.Graph(items)
+        for body in _blocks(items):
+            if body and id(body) in search.graph.span:
+                assert search.graph.leaving(body) == rebuilt.leaving(body)
+        count += 1
+    assert count >= 3

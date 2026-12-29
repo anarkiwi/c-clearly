@@ -300,7 +300,7 @@ def order(name):
 def assigned_first(items, v, stops=None):
     """Whether every read of ``v`` in ``items`` follows an assignment on every path, a path
     ending at a statement ``stops`` holds (a call that never returns)."""
-    return v not in reads_in(items) or _da(items, v, False, stops or never)[1]
+    return v not in reads_in(items) or not unassigned(items, (v,), stops)
 
 
 def never(_st):
@@ -308,63 +308,73 @@ def never(_st):
     return False
 
 
-def _leaf(e, v, done):
-    """``(done after, ok)`` of evaluating ``e``, a statement with no nested lists."""
-    if v in reads(e) and not done:
-        return done, False
-    return done or v in own_writes(e), True
+def unassigned(items, names, stops=None):
+    """Names with a possible read before assignment, one bit per variable on each path."""
+    bits = {v: 1 << i for i, v in enumerate(dict.fromkeys(names))}
+    state = _Assignments(bits, stops or never)
+    state.scan(items, 0)
+    return {v for v, bit in bits.items() if state.missing & bit}
 
 
-def _da(  # pylint: disable=too-many-return-statements,too-many-branches,too-many-locals
-    items, v, done, stops
-):
-    """``(definitely assigned after, no read before assignment)`` over ``items``; control
-    reaching a label may come from anywhere, so nothing is assigned there."""
-    gone = False
-    last = max((k for k, st in enumerate(items) if _jumps(st)[1]), default=-1)
-    for k, st in enumerate(items):
-        if done and k > last:
-            return True, True
-        if isinstance(st, c_ast.Label):
-            done, gone = False, False
-            continue
-        if gone:
-            continue
-        if isinstance(st, c_ast.If):
-            start, ok = _leaf(st.cond, v, done)
-            if not ok:
-                return done, False
-            a, ok = _da(block(st.iftrue), v, start, stops)
-            b, ok2 = _da(block(st.iffalse), v, start, stops)
-            if not (ok and ok2):
-                return done, False
-            done = a and b
-        elif isinstance(st, LOOPS):
-            if isinstance(st, c_ast.For) and st.init is not None:
-                done, ok = _leaf(st.init, v, done)
-                if not ok:
-                    return done, False
-            cond = q.reads(st.cond) if st.cond is not None else set()
-            if v in cond and not done and not isinstance(st, c_ast.DoWhile):
-                return done, False
-            set_after, ok = _da(block(st.stmt), v, done, stops)
-            late = cond | (q.reads(st.next) if getattr(st, "next", None) is not None else set())
-            if not ok or (v in late and not set_after and not isinstance(st, c_ast.While)):
-                return done, False
-        elif isinstance(st, c_ast.Switch):
-            if v in q.reads(st.cond) and not done:
-                return done, False
-            got = [(chain, _da(b, v, done, stops)) for chain, b in arms(st)]
-            if not all(ok for _, (_, ok) in got):
-                return done, False
-            done = done or (has_default(st) and all(a for _, (a, _) in got))
-        else:
-            done, ok = _leaf(st, v, done)
-            if not ok:
-                return done, False
-            if is_jump(st) or stops(st):
-                done, gone = True, True
-    return done, True
+class _Assignments:
+    """Intersect definite assignments at joins and accumulate uses missing a definition."""
+
+    def __init__(self, bits, stops):
+        self.bits = bits
+        self.full = (1 << len(bits)) - 1
+        self.missing = 0
+        self.stops = stops
+
+    def mask(self, names):
+        """The tracked names in a set."""
+        return sum(self.bits.get(v, 0) for v in names)
+
+    def leaf(self, expr, done):
+        """Apply reads before writes in one expression."""
+        self.missing |= self.mask(reads(expr)) & ~done
+        return done | self.mask(own_writes(expr))
+
+    def loop(self, st, done):
+        """Check the test before entry and after the body where applicable."""
+        if isinstance(st, c_ast.For) and st.init is not None:
+            done = self.leaf(st.init, done)
+        cond = self.mask(q.reads(st.cond)) if st.cond is not None else 0
+        if not isinstance(st, c_ast.DoWhile):
+            self.missing |= cond & ~done
+        after = self.scan(block(st.stmt), done)
+        if not isinstance(st, c_ast.While):
+            late = self.mask(q.reads(st.next)) if getattr(st, "next", None) is not None else 0
+            self.missing |= (cond | late) & ~after
+        return done
+
+    def scan(self, items, done):
+        """Bits definitely assigned on exit. A label may be reached from anywhere."""
+        gone = False
+        last = max((k for k, st in enumerate(items) if _jumps(st)[1]), default=-1)
+        for k, st in enumerate(items):
+            if self.missing == self.full or (done == self.full and k > last):
+                break
+            if isinstance(st, c_ast.Label):
+                done, gone = 0, False
+            elif gone:
+                continue
+            elif isinstance(st, c_ast.If):
+                start = self.leaf(st.cond, done)
+                done = self.scan(block(st.iftrue), start) & self.scan(block(st.iffalse), start)
+            elif isinstance(st, LOOPS):
+                done = self.loop(st, done)
+            elif isinstance(st, c_ast.Switch):
+                self.missing |= self.mask(q.reads(st.cond)) & ~done
+                common = self.full
+                for _, body in arms(st):
+                    common &= self.scan(body, done)
+                if has_default(st):
+                    done |= common
+            else:
+                done = self.leaf(st, done)
+                if is_jump(st) or self.stops(st):
+                    done, gone = self.full, True
+        return done
 
 
 def ends_in_jump(items, stops=never):
