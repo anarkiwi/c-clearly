@@ -314,6 +314,8 @@ def test_common_arm_statements(tmp_path, body, n):
         ("void f(void) { uint8_t v = 2; g = 1; while (v) { tick(); v = 1 + v; } }", True),
         ("void f(void) { uint8_t v = 2; for (; v; v++) { tick(); } }", True),
         ("void f(void) { uint8_t v; for (v = 2; v; v++) { tick(); } }", False),
+        ("void f(void) { for (uint8_t w = 1, v = 2; v; --v) { tick(); } }", False),
+        ("void f(void) { for (uint8_t v = 2; v != 0;) { --v; tick(); } }", True),
         ("void f(void) { uint8_t v; for (v = 2; v;) { tick(); v++; } }", True),
         ("void f(void) { uint8_t v = 2; while (v) { if (g) { continue; } v--; } }", False),
         ("void f(void) { uint8_t v = 2; while (v) { if (g) { v--; } } }", False),
@@ -335,6 +337,19 @@ def test_uncounted_loop(tmp_path, body, found):
     """A variable set to a constant before a loop, stepped by a constant once per
     iteration and tested, is a counted loop that should be a ``for`` of the three."""
     assert bool(sites(tmp_path, body, (), "uncounted-loop")) == found
+
+
+def test_loop_declaration_site(tmp_path):
+    """The body step refers to the counter's own declaration in a for initializer."""
+    body = """void f(void) {
+    for (uint8_t w = 1,
+                 v = 2; v != 0;) {
+        --v;
+        tick();
+    }
+}"""
+    (site,) = sites(tmp_path, body, (), "uncounted-loop")
+    assert (site.line, site.detail) == (5, "v: set line 6, stepped line 7")
 
 
 IO = "int io_read(int a);\n"

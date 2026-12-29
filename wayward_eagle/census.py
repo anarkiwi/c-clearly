@@ -547,13 +547,13 @@ class Unit:  # pylint: disable=too-many-instance-attributes
             if not self._each_iteration(step, part, parts):
                 continue
             mentions = init is not None and any(self._mentions(n, var) for n in q.walk(init))
-            start = self._init(var, init) if mentions else self._preceding(var, before)
-            if start is None or (start is init and part is inc and var.id in in_cond):
+            start = self._init_line(var, init) if mentions else self._preceding(var, before)
+            if start is None or (mentions and part is inc and var.id in in_cond):
                 continue
             self.add(
                 "uncounted-loop",
                 loop,
-                f"{var.name}: set line {self.line(start)}, stepped line {self.line(step)}",
+                f"{var.name}: set line {start}, stepped line {self.line(step)}",
             )
 
     def _tested(self, n):
@@ -627,27 +627,31 @@ class Unit:  # pylint: disable=too-many-instance-attributes
             return True
         return rhs.op == "+" and _same(self.target(b), var) and self.constant(a)
 
-    def _init(self, var, st):
-        """``st`` if it sets ``var`` to a constant, else None."""
+    def _init_line(self, var, st):
+        """The line in ``st`` setting ``var`` to a constant, else None."""
         if isinstance(st, (c_ast.DeclList, c_ast.Decl)):
             for d in st.decls if isinstance(st, c_ast.DeclList) else [st]:
                 if self.c.sema[d].ref == var.id:
-                    return st if d.init is not None and self.constant(d.init) else None
+                    return (
+                        self.c.sema[d].loc.line
+                        if d.init is not None and self.constant(d.init)
+                        else None
+                    )
             return None
         if isinstance(st, c_ast.Assignment) and st.op == "=":
             if _same(self.target(st.lvalue), var) and self.constant(st.rvalue):
-                return st
+                return self.line(st)
         return None
 
     def _preceding(self, var, before):
-        """The last statement of ``before`` mentioning ``var``, if it sets ``var`` to a
+        """Line of the last statement of ``before`` mentioning ``var``, if it sets ``var`` to a
         constant and no label lies after it."""
         for st in reversed(before):
             nodes = list(q.walk(st))
             if any(isinstance(n, c_ast.Label) for n in nodes):
                 return None
             if any(self._mentions(n, var) for n in nodes):
-                return self._init(var, st)
+                return self._init_line(var, st)
         return None
 
     # clang-tidy.
