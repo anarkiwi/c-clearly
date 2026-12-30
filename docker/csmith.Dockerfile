@@ -8,7 +8,13 @@ COPY pyproject.toml .
 RUN python3 -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']))" > /tmp/req.txt \
     && pip install -r /tmp/req.txt
 
+FROM deps AS fixtures
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
+COPY tools/hand_sources.sh tools/
+RUN tools/hand_sources.sh fixtures
+
 FROM deps AS app
+COPY --from=fixtures /src/fixtures/original/ hand/
 COPY . .
 RUN pip install --no-deps -e .
 ENV OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2

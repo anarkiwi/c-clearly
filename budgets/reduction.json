@@ -1,6 +1,10 @@
 {
  "direction": "lower",
  "budgets": {
+  "csmith:behind_excess25": 0.0,
+  "csmith:behind_maximum": 0.0,
+  "csmith:behind_over25": 0.0,
+  "csmith:behind_total": 0.0,
   "csmith:excess25": 0.0,
   "csmith:gotos": 65.0,
   "csmith:helpers": 196.0,
@@ -10,6 +14,10 @@
   "csmith:tiny_helpers": 48.0,
   "csmith:total": 5077.0,
   "csmith:unstable": 0.0,
+  "fuzz:behind_excess25": 0.0,
+  "fuzz:behind_maximum": 0.0,
+  "fuzz:behind_over25": 0.0,
+  "fuzz:behind_total": 0.0,
   "fuzz:excess25": 0.0,
   "fuzz:gotos": 0.0,
   "fuzz:helpers": 0.0,
@@ -18,6 +26,20 @@
   "fuzz:over25": 0.0,
   "fuzz:tiny_helpers": 0.0,
   "fuzz:total": 329.0,
-  "fuzz:unstable": 0.0
+  "fuzz:unstable": 0.0,
+  "hand:behind_excess25": 0.0,
+  "hand:behind_maximum": 0.0,
+  "hand:behind_over25": 0.0,
+  "hand:behind_total": 0.0,
+  "hand:excess25": 949.0,
+  "hand:gotos": 88.0,
+  "hand:helpers": 22.0,
+  "hand:lost_comments": 0.0,
+  "hand:maximum": 213.0,
+  "hand:model_gap": 14.0,
+  "hand:over25": 22.0,
+  "hand:tiny_helpers": 0.0,
+  "hand:total": 3182.0,
+  "hand:unstable": 0.0
  }
 }

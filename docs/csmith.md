@@ -42,10 +42,15 @@ failing seeds are uploaded as the `csmith-failures` artifact.
 
 ## Reduction ratchet
 
-CI measures seeds 1 through 50 and the 30 fuzz fixtures separately on
-every run. All inputs participate, including programs whose original
+CI measures three fixed corpora on each run. They contain the four
+handwritten inputs (cJSON, inih, LodePNG compiled as C, and zlib's zpipe),
+Csmith seeds 1 through 50 and the 30 fuzz fixtures. All inputs participate, including programs whose original
 execution times out. Each pair must compile, retain the original function
-definitions and have reduced scores that agree with the AST breakdown.
+definitions and preserve comment spellings. The generated corpora require
+exact agreement between the AST breakdown and clang-tidy. On handwritten
+inputs, `hand:model_gap` ratchets the sum of absolute per-function
+differences. The independent clang-tidy score determines all complexity
+budgets.
 The [census adapter](census.md#ratchet) remains available for user corpora.
 
 Build the image above from the revision under test. Run from the checkout
@@ -57,6 +62,7 @@ mkdir -p out/ratchet
 docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/out:/src/out" wayward-eagle-csmith \
   python3 tools/reduction_metrics.py --ratchet --out out/ratchet -j 4
+cat out/ratchet/comparison.md
 virtuous-cycles report
 virtuous-cycles check --against origin/main
 virtuous-cycles tighten
@@ -79,7 +85,39 @@ measurement. A failed measurement removes that file.
 
 Inspect `out/ratchet/metrics.json` for per-function costs. The zero-based
 row number identifies the directory containing `before.c` and `after.c`.
-Timing, memory, object size and line churn remain diagnostic.
+Timing, memory and object size remain diagnostic.
+
+## Competitive comparison
+
+The CI job summary shows the original, clang-tidy fixes and Wayward Eagle
+for each corpus. All three use GNU C11, the same include paths and the
+pinned clang-tidy complexity check. Older comparisons using strict C99
+or including headers have different totals. The Docker build caches
+[checksum-verified source archives](../tools/hand_sources.sh) separately
+from reducer code and copies only the needed C files and headers. The
+measurement runs offline.
+
+[Five readability checks](../tools/competition.py) apply fixes to a fresh
+copy of each original. When GCC rejects the edits, retry once from the
+original without `readability-else-after-return`, which can expose
+conflicting declarations. A second failure fails the measurement.
+Unchanged inputs reuse the original scores. Changed files get a GCC
+syntax check and a fresh score for the input definitions. These checks
+measure static complexity. The separate differential jobs still test
+Wayward Eagle behaviour. The comparison adds no executable runs.
+
+For each of `total`, `maximum`, `over25` and `excess25`, the corresponding
+`behind_*` budget sums this quantity over files in one corpus.
+
+```text
+max(0, reduced - min(original, clang_tidy_fixed))
+```
+
+The zero limit requires each file to match or improve on both baselines
+for each metric. Absolute budgets also preserve improvements when both
+baselines are worse. Inspect the `before`, `tidy`, `fallback` and `after`
+fields in `metrics.json` for individual results. Only the fixed inputs
+receive this comparison. The larger differential sweeps skip it.
 
 ## Complexity on the fixed corpus
 
