@@ -13,7 +13,7 @@ from typing import Callable, NamedTuple
 from pycparser import c_ast
 
 from . import query as q
-from . import driver, local_edits, passes, undo, volatiles
+from . import driver, local_edits, loop_tails, passes, undo, volatiles
 from .carry import carried
 from .consts import specialised
 from .derive import derivable, derived
@@ -972,21 +972,21 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     if b"__LINE__" in unit.text or b"__COUNTER__" in unit.text:
         return unit.text.decode(errors=BYTES)
     manager = _guarded_unit(unit, functions)
+    finalize = loop_tails.schedule(manager, functions)
     unit = manager.unit
-    taken = {s.name for s in unit.symbols.values() if s.function is None}
     made, defined, groups = [], set(), []
-    partition = Partition(manager, taken)
+    partition = Partition(manager)
     transform = _transform(unit, status, carries, recut)
     for analysis, eligible in _selected(manager, functions):
         got = (
-            passes.run("function", _planned, transform, analysis, taken.copy(), carries)
+            passes.run("function", _planned, transform, analysis, partition.taken.copy(), carries)
             if eligible
             else None
         )
         if not got:
             groups.append(partition.local(analysis))
             continue
-        taken |= {g.decl.name for g in got}
+        partition.taken.update(g.decl.name for g in got)
         got = [g for g in got if not (is_helper(g) and g.decl.name in defined)]
         defined.update(g.decl.name for g in got if is_helper(g))
         if len(got) > 1 or not q.equal(got[0].body, analysis.fd.body):
@@ -995,4 +995,5 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     return partition.finish(
         [g for g in groups if g],
         partial(reduce_unit, status=status, carries=carries, recut=recut),
+        finalize,
     )

@@ -1,4 +1,4 @@
-/* Exercise PNG predictors and decoder chunk dispatch. */
+/* Exercise PNG predictors, chunk dispatch and dynamic DEFLATE trees. */
 #include "lodepng.c"
 #include <stdio.h>
 #include <string.h>
@@ -56,6 +56,62 @@ static int check_chunks(void) {
   return failed;
 }
 
+/* The length alphabet is {2, 16, 17, 18}, all two-bit canonical codes. */
+static void repeat_length(LodePNGBitWriter *writer, unsigned symbol,
+                          unsigned count) {
+  const unsigned extra[] = {2, 3, 7};
+  writeBitsReversed(writer, symbol - 15, 2);
+  writeBits(writer, count - (symbol == 18 ? 11 : 3), extra[symbol - 16]);
+}
+
+static int check_repeats(void) {
+  const struct {
+    unsigned symbol, count, expected;
+  } cases[] = {{16, 4, 0}, {16, 5, 13}, {17, 5, 14}, {18, 11, 15}};
+  const unsigned char expected[] = {1, 1, 1, 1};
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    ucvector block = ucvector_init(NULL, 0);
+    LodePNGBitWriter writer;
+    LodePNGBitWriter_init(&writer, &block);
+    writeBits(&writer, 5, 3); /* final dynamic block */
+    writeBits(&writer, 258 - 257, 5);
+    writeBits(&writer, 4 - 1, 5);
+    writeBits(&writer, 16 - 4, 4);
+    for (unsigned j = 0; j < 16; ++j)
+      writeBits(&writer, CLCL_ORDER[j] == 2 || CLCL_ORDER[j] >= 16 ? 2 : 0, 3);
+
+    /* Literal/length symbols 0, 1, 256 and 257 have length two. */
+    writeBits(&writer, 0, 4);
+    repeat_length(&writer, 18, 138);
+    repeat_length(&writer, 18, 113);
+    repeat_length(&writer, 17, 3);
+    writeBits(&writer, 0, 4);
+    /* Exactly four distance entries remain. The match requires a live tree. */
+    repeat_length(&writer, cases[i].symbol, cases[i].count);
+    writeBitsReversed(&writer, 1, 2); /* literal 1 */
+    writeBitsReversed(&writer, 3, 2); /* length 3 */
+    writeBitsReversed(&writer, 0, 2); /* distance 1 */
+    writeBitsReversed(&writer, 2, 2); /* end of block */
+
+    unsigned char *out = NULL;
+    size_t size = 0;
+    unsigned error = lodepng_inflate(&out, &size, block.data, block.size,
+                                     &lodepng_default_decompress_settings);
+    int failed =
+        error != cases[i].expected ||
+        (!error && (size != sizeof expected || memcmp(out, expected, size))) ||
+        fwrite(&error, sizeof error, 1, stdout) != 1;
+    lodepng_free(out);
+    lodepng_free(block.data);
+    if (failed) {
+      fprintf(stderr, "DEFLATE repeat %u: expected %u, got %u\n",
+              cases[i].symbol, cases[i].expected, error);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 int main(void) {
   const size_t widths[] = {1, 2, 3, 4, 6, 8};
   unsigned char line[256], previous[sizeof line];
@@ -75,5 +131,5 @@ int main(void) {
           return 1;
         }
   }
-  return check_chunks();
+  return check_chunks() || check_repeats();
 }
