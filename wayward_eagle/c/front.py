@@ -289,11 +289,13 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         self.texts, self.labels, self.gotos, self.function = {}, {}, [], None
         self.macros, self.commas, self.retyped = {}, set(), set()
 
-    # Locations.
+    def _file(self, d):
+        path = d["file"]
+        return self.path if path.startswith("/proc/self/fd/") and "includedFrom" not in d else path
 
     def _bare(self, b, macro=False, arg=False):
         if "file" in b:
-            self.file = b["file"]
+            self.file = self._file(b)
         if "line" in b:
             self.line = b["line"]
         return _tuple(Loc, (b["offset"], self.line, b["col"], b["tokLen"], self.file, macro, arg))
@@ -450,7 +452,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         d = j.get("loc") or {}
         d = d.get("expansionLoc", d)
         if "file" in d:
-            return d["file"] == self.path and "includedFrom" not in d
+            return self._file(d) == self.path and "includedFrom" not in d
         return self.file == self.path and bool(d) and not j.get("isImplicit")
 
     def external(self, j):
@@ -978,6 +980,11 @@ class _Dump(msgspec.Struct):
 def _load(path, include, args, target, source):
     flags = [*(f"-I{d}" for d in include), *args]
     raw = dump(path, flags, target) if source is None else dump("-", flags, target, source=source)
+    return from_dump(path, target, flags, source, raw)
+
+
+def from_dump(path, target, flags, source, raw):
+    """Import a Clang translation unit against the exact bytes it parsed."""
     data = msgspec.json.decode(raw, type=_Dump)
     del raw
     imp = _Import(path)

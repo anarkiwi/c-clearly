@@ -48,7 +48,7 @@ from .stmt import (
 
 #: The cognitive complexity above which nested blocks are extracted (SonarQube's default).
 THRESHOLD = 25
-#: The statements (a printed page) above which each block saving complexity is cut regardless.
+#: The statement budget of a printed page.
 SIZE = 60
 #: What a function returning an exit code returns (:class:`Piece`).
 STATUS = "status"
@@ -610,11 +610,28 @@ def extracted(name, args, items, fn, ret=None):
     return planned if _price(planned).improves(_price(greedy)) else greedy
 
 
+def _guarded_calls(st):
+    """A flat statement or a loop whose only nested decision guards one call."""
+    if cost([st]) <= 1:
+        return True
+    if not isinstance(st, c_ast.For) or not block(st.stmt):
+        return False
+    *prefix, guard = block(st.stmt)
+    if not isinstance(guard, c_ast.If) or block(guard.iffalse):
+        return False
+    arm = block(guard.iftrue)
+    return (
+        len(arm) == 1
+        and isinstance(arm[0], c_ast.FuncCall)
+        and all(isinstance(n, c_ast.FuncCall) for n in prefix)
+    )
+
+
 # pylint: disable-next=too-many-locals,too-many-arguments,too-many-positional-arguments
 def _extract(name, args, items, fn, ret, plan):
     out, temps, k = [], set(), 0
     fn = fn._replace(void=ret is None, params=args, status=ret == STATUS)
-    long = size(items) > SIZE
+    long = size(items) > SIZE and (cost(items) > THRESHOLD or not all(map(_guarded_calls, items)))
     search = None
     while long or cost(items) > THRESHOLD:
         if search is None:

@@ -13,7 +13,7 @@ from typing import Callable, NamedTuple
 from pycparser import c_ast
 
 from . import query as q
-from . import volatiles
+from . import driver, volatiles
 from .carry import carried
 from .consts import specialised
 from .derive import derivable, derived
@@ -27,10 +27,10 @@ from .flow import Analysis, without_dead_initializers
 from .halves import recovered
 from .fold import folded
 from .front import Opaque
-from .local_edits import edits as local_edits
+from .partition import Partition
 from .listflow import Graph, unpassed
 from .outline import outlined
-from .source import BYTES, spliceable, rendered, validated
+from .source import BYTES, spliceable, rendered
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
 from .stmt import (
@@ -936,6 +936,15 @@ def _costlier_breaks(fd, result):
     ) > breaks(fd.body)
 
 
+def _planned(transform, analysis, taken, carries):
+    unit, f = analysis.unit, analysis.fd
+    prepared, guards = driver.plan(unit, _prepare(analysis, carries), taken, _signature)
+    got = transform(prepared, taken=taken - {f.decl.name}, volatile=volatiles.unit_names(unit, f))
+    if got == [prepared] and not guards or _costlier_breaks(f, guards + got):
+        return None
+    return guards + got
+
+
 def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     """The C text of :class:`~wayward_eagle.c.Unit` ``unit`` with each function definition
     (of the names ``functions``, all when None) reduced (:func:`reduce_function`) in place,
@@ -945,18 +954,13 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
         return unit.text.decode(errors=BYTES)
     taken = {s.name for s in unit.symbols.values() if s.function is None}
     made, defined, groups = [], set(), []
+    partition = Partition(unit, taken)
     transform = _transform(unit, status, carries, recut)
     for analysis, eligible in _selected(unit, functions):
         f = analysis.fd
-        if not eligible:
-            groups.append(list(local_edits(unit, f, analysis)))
-            continue
-        prepared = _prepare(analysis, carries)
-        got = transform(
-            prepared, taken=taken - {f.decl.name}, volatile=volatiles.unit_names(unit, f)
-        )
-        if got == [prepared] or _costlier_breaks(f, got):
-            groups.append(list(local_edits(unit, f, analysis)))
+        got = _planned(transform, analysis, taken, carries) if eligible else None
+        if not got:
+            groups.append(partition.local(analysis))
             continue
         taken |= {g.decl.name for g in got}
         got = [g for g in got if not (is_helper(g) and g.decl.name in defined)]
@@ -964,4 +968,7 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
         if len(got) > 1 or not q.equal(got[0].body, f.body):
             made.append((f, prototypes(got) + got))
     groups.extend(rendered(unit, made))
-    return validated(unit, [g for g in groups if g])
+    return partition.finish(
+        [g for g in groups if g],
+        partial(reduce_unit, status=status, carries=carries, recut=recut),
+    )
