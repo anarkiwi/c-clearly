@@ -197,6 +197,51 @@ def _common_exit(unit, st):
     yield _trim(text, *right[1:]), end, text[right[2] : end] + pad + text[right[1] : right[2]]
 
 
+def _lift(analysis, st):
+    unit = analysis.unit
+    if st.iffalse or not isinstance(st.iftrue, c.Compound):
+        return None
+    tail = _tail(unit, st.iftrue)
+    if not tail or not _header(unit, st):
+        return None
+    guard, start, stop = tail
+    assign = st.iftrue.block_items[0]
+    if (
+        not isinstance(assign, c.Assignment)
+        or assign.op != "="
+        or not isinstance(assign.lvalue, c.ID)
+        or unit.symbol(assign.lvalue) is not unit.symbol(guard.cond)
+    ):
+        return None
+    begin, end = _span(unit, st)
+    text = unit.text
+    if _conditional(text[begin:end]) or not q.outside_macros(unit, assign):
+        return None
+    sym = unit.symbol(guard.cond)
+    if not sym or analysis.truth.branch(st.cond, False, sym) is not False:
+        return None
+    pad = text[stop : end - 1] or b" "
+    return _trim(text, start, stop), end, text[stop:end] + pad + text[start:stop]
+
+
+def error_guards(analysis):
+    """Move a local status check only if the bypass edge proves success."""
+    unit, body = analysis.unit, analysis.fd.body
+    if not plain_body(unit, analysis.fd) or unit.text.find(b"goto", *_span(unit, body)) < 0:
+        return []
+    candidates = []
+    for node in q.walk(body):
+        if isinstance(node, (Opaque, c.AttributedStatement)):
+            return []
+        if isinstance(node, c.ID):
+            sym = unit.symbol(node)
+            if "setjmp" in node.name or (sym and "ReturnsTwiceAttr" in sym.attrs):
+                return []
+        if isinstance(node, c.Compound):
+            candidates.extend(st for st in q.statements(node) if isinstance(st, c.If))
+    return [edit for st in candidates if (edit := _lift(analysis, st))]
+
+
 def _initializers(unit, fd, analysis):
     """Erase only a literal or parameter initializer with no reaching use."""
     if _conditional(unit.text[slice(*_span(unit, fd.body))]):
