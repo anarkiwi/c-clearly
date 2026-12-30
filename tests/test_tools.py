@@ -76,7 +76,7 @@ def test_budget_counts_only_input_definitions(tmp_path, reduction):
     header.write_text("static int lib(int x){" + "if(x)x--;" * 40 + "return x;}", encoding="utf8")
     src = tmp_path / "test.c"
     src.write_text(
-        '#include "lib.h"\nint f(int x){/* keep */' + "if(x)x--;" * 26 + "return lib(x);}",
+        '#include "lib.h"\nint f(register int x){/* keep */' + "if(x)x--;" * 26 + "return lib(x);}",
         encoding="utf8",
     )
     row = reduction.measure((src, tmp_path / "result", [f"-I{tmp_path}"], 60))

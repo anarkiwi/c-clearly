@@ -81,38 +81,29 @@ Inspect `out/ratchet/metrics.json` for per-function costs. The zero-based
 row number identifies the directory containing `before.c` and `after.c`.
 Timing, memory, object size and line churn remain diagnostic.
 
-## Proposal for closing the complexity gap
+## Complexity on the fixed corpus
 
-On reducer 32d9350 the 50 Csmith inputs score 11,061 before reduction and
-9,985 after it. In 40 files, 97 functions exceed 25 by 5,698 points in
-total. Of those functions, 96 are generated program bodies. Every one
-of the 256 new helpers comes from a `main`. Only seed 37 still has a
-`main` over 25, at 31.
+The 50 inputs score 11,061 before reduction. The following measurements
+include every generated helper and exclude header definitions.
 
-The 97 functions account for 8,123 points. The measured breakdown is
-4,306 nesting penalties, 1,399 loops, 1,359 logical operator sequences,
-732 conditionals and 327 else arms. Even removing every nesting penalty
-while retaining all base costs would leave 64 functions above 25 and
-1,591 excess points.
+| Metric | Reducer 32d9350 | With loop and region reduction |
+| --- | ---: | ---: |
+| Total complexity | 9,985 | 5,077 |
+| Maximum | 360 | 25 |
+| Functions above 25 | 97 | 0 |
+| Excess above 25 | 5,698 | 0 |
+| Helpers | 256 | 196 |
+| Helpers below three | 112 | 48 |
+| Gotos | 82 | 65 |
+| Lost comments | 0 | 0 |
+| Files changed on a second pass | 0 | 0 |
 
-1. **Consolidate repeated loops in the drivers.** Compare parameterized
-   loop bodies after normalizing induction variables. Share a body only
-   when types, evaluation order and volatile access sequences agree.
-   Recover helper capacity from the 112 tiny helpers before spending it
-   on the generated functions. Keep every checksum and diagnostic call.
-2. **Flatten proven control flow in place.** Start with seed 37
-   `func_35` (360 points, 194 from nesting) and seed 6 `func_55` (333).
-   Use CFG dominance and exit edges to identify guards, redundant tests
-   and loop exits. Keep declarations, labels and macros in their scopes.
-   Prioritize by measured reduction in excess. The ten highest scores
-   account for 1,955 excess points.
-3. **Outline independent regions in the remaining bodies.** Extend the
-   [region selector](regions.md) to reason about each candidate's incoming
-   and outgoing edges, live values, address escapes and aliasing.
-   Reject crossing gotos and uncertain captures. Permit unrelated arrays
-   elsewhere in the function. Charge exit dispatch and every helper in
-   the candidate score. Reparse and remeasure the complete output.
+Of the original 97 functions above the limit, 96 were generated program
+bodies and one was a driver. Removing every nesting penalty alone would
+still leave 64 over the limit. The [source reducer](source-reduction.md)
+shares repeated driver guards, simplifies proven loop entries and array
+fills, then splits remaining large bodies at statement boundaries.
 
-Close when the fixed corpus has zero excess, the other budgets hold and
-both differential suites pass. Validate on fresh seeds as well. Track
-original timeouts and missing volatile candidates separately from matches.
+The ceiling applies to this fixed corpus. Check behaviour on additional
+seeds with both differential modes. Report skips separately from matches,
+including timeouts of the original and missing volatile candidates.

@@ -81,6 +81,35 @@ subtrees.
   candidate set, with no global optimality guarantee across rewrites.
   Long bodies and shared statement lists keep incremental greedy search.
 
+## Large source bodies
+
+A rectangular nest with private integer counters can use one row-major
+offset. Dividing by the product of inner extents and taking the remainder
+by the current extent recovers each index. In drivers, repeated guards
+on direct calls can share a helper. Groups of walks can move together
+when their only inputs are globals and the guard parameter.
+
+For local array fills, the reducer checks the target dimensions, the
+initializer's scope and stability, intervening uses and the liveness of
+the counters after the loop. GNU range designators require a compatible
+dialect. A known first comparison can remove a loop with zero iterations
+or a body that always exits. Both integer models must agree.
+
+For remaining large bodies, the reducer scores contiguous statements
+at caller and file scope. It also considers whole blocks with local
+declarations. Each candidate needs a single entry, at least three points
+of complexity and a helper score at most 25. Incoming jumps prevent a
+cut. Outgoing jumps, breaks, continues and returns use a status checked
+in the caller, with a typed result for non-void returns. Pointers to
+captured objects preserve aliases, array dimensions and access order.
+
+The selector prefers cuts that eliminate the most excess, then lower
+combined cost and fewer captures. It takes disjoint intervals in each
+round, charging every exit test at the caller's nesting depth. Clang
+validates the edits and refreshes source ranges and symbol bindings
+before the next round. Bodies with macro expansions, local type
+definitions or opaque syntax are excluded from this extraction.
+
 ## Paired evaluation
 
 Use `tools/reduction_metrics.py` with the same file order and include paths

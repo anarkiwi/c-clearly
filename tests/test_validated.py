@@ -43,6 +43,15 @@ def test_isolate_bad_groups(tmp_path, target):
         for token, value in [("FLAG", b"4"), ("2;", b"unknown;"), ("3;", b"5;")]
     ]
     assert source.validated(unit, groups) == src.replace("FLAG", "4").replace("3;", "5;")
+    refreshed = source.validated(unit, groups, refresh=True)
+    assert (
+        refreshed.path == unit.path and refreshed.target == target and refreshed.flags == unit.flags
+    )
+    assert [refreshed.source(f.body) for f in refreshed.functions] == [
+        "{return 4;}",
+        "{return 2;}",
+        "{return 5;}",
+    ]
     assert path.read_text(encoding="utf8") == src
 
 

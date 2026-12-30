@@ -10,7 +10,7 @@ from pycparser import c_ast
 
 from . import query as q
 from .printer import render_each
-from .front import command
+from .front import command, from_dump
 from .spelling import CALL, comments
 
 
@@ -140,14 +140,11 @@ def rendered(unit, plans):
     return result
 
 
-def _valid(unit, data):
+def _check(unit, data, *flags):
     """Check the edited bytes with Clang under the original path, flags and target."""
-    args = [*command(unit.target), "-fsyntax-only", *unit.flags]
+    args = [*command(unit.target), "-fsyntax-only", *flags, *unit.flags]
     if unit.path == "<stdin>":
-        return (
-            subprocess.run([*args, "-"], input=data, capture_output=True, check=False).returncode
-            == 0
-        )
+        return subprocess.run([*args, "-"], input=data, capture_output=True, check=False)
     fd = os.memfd_create("reduction")
     with os.fdopen(fd, "wb") as stream:
         stream.write(data)
@@ -159,7 +156,15 @@ def _valid(unit, data):
             capture_output=True,
             check=False,
         )
-    return result.returncode == 0
+    return result
+
+
+def _reparse(unit, data):
+    """Refresh source ranges and flow identities after a validated source pass."""
+    run = _check(unit, data, "-Xclang", "-ast-dump=json")
+    if run.returncode:
+        return None
+    return from_dump(unit.path, unit.target, unit.flags, data, run.stdout)
 
 
 def splice(text, start, stop, edits):
@@ -175,9 +180,9 @@ def splice(text, start, stop, edits):
     return bytes(result)
 
 
-def validated(unit, groups):
+def validated(unit, groups, *, refresh=False):
     """Validate all changes at once. Isolate failing functions by bisection."""
-    accepted, result = [], unit.text
+    accepted, result, parsed = [], unit.text, unit
     todo = [groups] if groups else []
     while todo:
         batch = todo.pop()
@@ -188,11 +193,13 @@ def validated(unit, groups):
         else:
             if data == result:
                 continue
-            if _valid(unit, data):
+            trial = _reparse(unit, data) if refresh else not _check(unit, data).returncode
+            if trial:
+                parsed = trial
                 accepted.extend(batch)
                 result = data
                 continue
         if len(batch) > 1:
             mid = len(batch) // 2
             todo.extend((batch[mid:], batch[:mid]))
-    return result.decode(errors=BYTES)
+    return parsed if refresh else result.decode(errors=BYTES)
