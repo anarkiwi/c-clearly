@@ -48,6 +48,7 @@ def reduction_module(monkeypatch):
         "reduction_metrics", TOOLS / "reduction_metrics.py"
     )
     report = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, report)
     spec.loader.exec_module(report)
     return report
 
@@ -59,7 +60,7 @@ def test_reduction_metrics(tmp_path, reduction):
     row = reduction.measure((src, tmp_path / "result", [], 60))
     assert row["outcome"] == "ok"
     assert row["stable"] and row["lost_comments"] == 0
-    assert row["added"] and row["removed"]
+    assert "tidy" not in row
     assert row["before"]["gotos"] == 1
     assert row["before"]["functions"]["f"]["complexity"] > 0
     assert row["after"]["object_bytes"] > 0 and row["peak_kib"] > 0
@@ -86,6 +87,7 @@ def test_budget_counts_only_input_definitions(tmp_path, reduction):
     assert values["excess25"] == values["over25"] == 1
     assert values["lost_comments"] == values["unstable"] == 0
     row["after"]["functions"]["f"]["charges"]["if"] -= 1
+    assert reduction.summary([row], handwritten=True)["model_gap"] == 1
     with pytest.raises(ValueError, match="disagrees"):
         reduction.summary([row])
     del row["after"]["functions"]["f"]
@@ -124,6 +126,74 @@ def test_reduction_budget(tmp_path):
 
     values["csmith:maximum"] -= 1
     assert check().returncode == 0
+    values["hand:behind_total"] += 1
+    result = check()
+    assert result.returncode == 1 and "hand:behind_total" in result.stdout + result.stderr
+    values["hand:behind_total"] -= 1
     values["csmith:excess25"] += 1
     result = check()
     assert result.returncode == 1 and "csmith:excess25" in result.stdout + result.stderr
+
+
+def test_competition(tmp_path, reduction):
+    """Score fixed code under the same flags and omit included definitions."""
+    (tmp_path / "api.h").write_text("static int g(int n){if(n)return 1;return 0;}", encoding="utf8")
+    src = tmp_path / "input.c"
+    src.write_text(
+        '#include "api.h"\nint f(int x){if(x)return g(x);else return 2;}', encoding="utf8"
+    )
+    row = reduction.measure((src, tmp_path / "result", [f"-I{tmp_path}"], 60), compete=True)
+    assert row["outcome"] == "ok" and not row["fallback"]
+    assert row["before"]["total"] == 2 and row["tidy"]["total"] == 1
+    assert row["after"]["total"] <= 1
+
+
+def test_competition_fallback(tmp_path, reduction):
+    """Removing else can leak a declaration into a scope with a conflicting name."""
+    src = tmp_path / "input.c"
+    src.write_text(
+        "int f(int n){int a=n; if(n)return a;else {int a=2; return a;}}", encoding="utf8"
+    )
+    row = reduction.measure((src, tmp_path / "result", [], 60), compete=True)
+    assert row["outcome"] == "ok" and row["fallback"]
+    assert row["tidy"]["total"] == row["before"]["total"] == 2
+    assert (tmp_path / "result/tidy.c").read_bytes() == src.read_bytes()
+
+
+def test_uncompensated_losses(reduction):
+    """Compare each file to the better of original and fixed input for each metric."""
+    scores = reduction.competition.scores
+    rows = [
+        {
+            "before": scores([original]),
+            "tidy": scores([tidy]),
+            "after": scores([we]),
+            "fallback": False,
+        }
+        for original, tidy, we in ((30, 24, 27), (50, 50, 3), (2, 4, 3))
+    ]
+    values, lines = {}, []
+    reduction.competition.report("hand", rows, values, lines)
+    assert values == {
+        "hand:behind_total": 4,
+        "hand:behind_maximum": 4,
+        "hand:behind_over25": 1,
+        "hand:behind_excess25": 2,
+    }
+    assert "| hand | Wayward Eagle | 33 | 27 | 1 | 2 |" in lines
+
+
+def test_competition_publish(tmp_path, reduction, monkeypatch):
+    """A completed run emits the CI table and budgets. A failed rerun invalidates both."""
+    src = tmp_path / "sample.c"
+    src.write_text("int f(int n){if(n)return 1;else return 2;}", encoding="utf8")
+    monkeypatch.setattr(reduction, "fixed", lambda _: {"hand": [(src, [])]})
+    monkeypatch.setattr(sys, "argv", ["reduction_metrics", "--out", str(tmp_path), "--ratchet"])
+    assert reduction.main() == 0
+    table = tmp_path / "comparison.md"
+    report = tmp_path / "ratchet.json"
+    assert "| hand | clang-tidy (0 retries) | 1 |" in table.read_text(encoding="utf8")
+    assert json.loads(report.read_text(encoding="utf8"))["hand:behind_total"] == 0
+    src.write_text("int f( {", encoding="utf8")
+    assert reduction.main() == 1
+    assert not table.exists() and not report.exists()

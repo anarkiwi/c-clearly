@@ -8,6 +8,7 @@ import signal
 import subprocess
 import time
 from collections import Counter
+from functools import partial
 from itertools import chain
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from pycparser import c_ast
 from tqdm import tqdm
 
 import cognitive_check
+import competition
 import perf
 from wayward_eagle import c, census
 from wayward_eagle.c.query import cognitive_parts
@@ -54,10 +56,7 @@ def metrics(path, flags, unit):
     return {
         "functions": functions,
         "count": len(functions),
-        "total": sum(scores),
-        "maximum": max(scores, default=0),
-        "over25": sum(s > 25 for s in scores),
-        "excess25": sum(max(0, score - 25) for score in scores),
+        **competition.scores(scores),
         "gotos": sum(f["gotos"] for f in functions.values()),
         "lines": len(unit.text.splitlines()),
         "object_bytes": obj.stat().st_size,
@@ -65,21 +64,11 @@ def metrics(path, flags, unit):
 
 
 def changes(row, paths):
-    """Count inserted and deleted lines, dropped comments and newly defined functions."""
-    diff = subprocess.run(
-        ["git", "diff", "--no-index", "--numstat", "--text", *paths],
-        capture_output=True,
-        check=False,
-    )
-    if diff.returncode not in (0, 1):
-        diff.check_returncode()
-    added, removed = map(int, diff.stdout.split()[:2]) if diff.stdout else (0, 0)
+    """Count lost comments and new functions."""
     before, after = (Counter(m.group() for m in comments(p.read_bytes())) for p in paths)
     functions = row["after"]["functions"]
     helpers = functions.keys() - row["before"]["functions"].keys()
     row.update(
-        added=added,
-        removed=removed,
         comments=before.total(),
         lost_comments=(before - after).total(),
         helpers=len(helpers),
@@ -112,7 +101,7 @@ def compare(row, src, dest, flags):
     row["outcome"] = "ok"
 
 
-def measure(job):
+def measure(job, *, compete=False):
     """Retain partial measurements and identify failures by stage."""
     src, dest, flags, timeout = job
     dest.mkdir(parents=True, exist_ok=True)
@@ -122,6 +111,10 @@ def measure(job):
     row = {"file": str(src), "outcome": "reduce"}
     try:
         compare(row, src, dest, flags)
+        if compete:
+            row["outcome"] = "clang-tidy fixes"
+            row["tidy"], row["fallback"] = competition.baseline(dest, flags, row["before"])
+            row["outcome"] = "ok"
     except perf.Slow:
         row["error"] = "timeout"
     except subprocess.CalledProcessError as exc:
@@ -135,19 +128,23 @@ def measure(job):
     return row
 
 
-def summary(rows):
+def summary(rows, *, handwritten=False):
     """Lower-is-better budgets for one complete, fixed corpus."""
     if not rows or any(row["outcome"] != "ok" for row in rows):
         raise ValueError("cannot budget an empty or incomplete corpus")
+    disagreement = 0
     outputs = [row["after"] for row in rows]
     for row in rows:
         after = row["after"]["functions"]
         if missing := row["before"]["functions"].keys() - after.keys():
             raise ValueError(f"{row['file']} lost functions {sorted(missing)}")
         for name, function in after.items():
-            if function["complexity"] != sum(function["charges"].values()):
+            gap = abs(function["complexity"] - sum(function["charges"].values()))
+            disagreement += gap
+            if gap and not handwritten:
                 raise ValueError(f"{row['file']} {name} disagrees with clang-tidy")
     return {
+        **({"model_gap": disagreement} if handwritten else {}),
         "total": sum(out["total"] for out in outputs),
         "maximum": max(out["maximum"] for out in outputs),
         "over25": sum(out["over25"] for out in outputs),
@@ -168,6 +165,9 @@ def fixed(out):
     if len(generated) != 50 or len(fixtures) != 30:
         raise ValueError("expected 50 Csmith programs and 30 fuzz fixtures")
     return {
+        "hand": [
+            (Path("hand") / name, []) for name in ("cJSON.c", "ini.c", "lodepng.c", "zpipe.c")
+        ],
         "csmith": [(p, flags) for _, p, flags in generated],
         "fuzz": [(p, []) for p in fixtures],
     }
@@ -178,6 +178,8 @@ def run(args):
     report = args.out / "ratchet.json"
     if args.ratchet:
         report.unlink(missing_ok=True)
+        comparison = args.out / "comparison.md"
+        comparison.unlink(missing_ok=True)
         corpora = fixed(args.out)
     else:
         corpora = {"input": [(p, [f"-I{d}" for d in args.includes]) for p in args.files]}
@@ -186,17 +188,32 @@ def run(args):
         for i, (p, flags) in enumerate(chain.from_iterable(corpora.values()))
     ]
     with multiprocessing.get_context("forkserver").Pool(args.j, maxtasksperchild=1) as pool:
-        rows = list(tqdm(pool.imap(measure, jobs), total=len(jobs), unit="file"))
+        rows = list(
+            tqdm(
+                pool.imap(partial(measure, compete=args.ratchet), jobs),
+                total=len(jobs),
+                unit="file",
+            )
+        )
     (args.out / "metrics.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
     if any(row["outcome"] != "ok" for row in rows):
         return 1
     if args.ratchet:
         values = {}
+        lines = [
+            "## Cognitive complexity",
+            "",
+            "| Corpus | Tool | Total | Peak | Above 25 | Excess |",
+            "|---|---|---:|---:|---:|---:|",
+        ]
         offset = 0
         for name, inputs in corpora.items():
-            totals = summary(rows[offset : offset + len(inputs)])
+            group = rows[offset : offset + len(inputs)]
+            totals = summary(group, handwritten=name == "hand")
+            competition.report(name, group, values, lines)
             values.update({f"{name}:{key}": value for key, value in totals.items()})
             offset += len(inputs)
+        comparison.write_text("\n".join(lines) + "\n", encoding="utf-8")
         report.write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
     return 0
 

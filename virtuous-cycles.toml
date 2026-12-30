@@ -2,7 +2,7 @@
 name = "reduction"
 adapter = "json"
 budget = "budgets/reduction.json"
-limits = { "*:lost_comments" = 0, "*:unstable" = 0 }
+limits = { "*:behind_*" = 0, "*:lost_comments" = 0, "*:unstable" = 0 }
 [metric.options]
 file = "out/ratchet/ratchet.json"
 path = "*"

@@ -60,12 +60,13 @@ jobs:
           load: true
           cache-from: type=gha,scope=csmith
           cache-to: type=gha,mode=max,scope=csmith
-      - name: Measure fixed reduction corpora
+      - name: Compare fixed corpora against clang-tidy fixes
         run: |
           mkdir -p out/ratchet
           docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -v "$PWD/out:/src/out" wayward-eagle-csmith \
             python3 tools/reduction_metrics.py --ratchet --out out/ratchet -j "$(nproc)"
+          cat out/ratchet/comparison.md >> "$GITHUB_STEP_SUMMARY"
       - name: Check and enforce tight reduction budgets
         env:
           BASE: ${{ github.event.pull_request.base.sha }}

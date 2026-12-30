@@ -119,11 +119,11 @@ worker's peak RSS through reduction (KiB), elapsed load and reduction
 seconds separately, and per-function clang-tidy scores, spans and goto
 counts. GCC uses GNU C11 at -O1 for both objects. The score includes every
 helper. A compiler or scoring failure fails the command after recording
-the failing stage. Added and removed lines come from Git. The report also
+the failing stage. The report also
 counts comments lost by spelling and multiplicity, new helpers and helpers
 below three complexity points. `stable` checks byte equality on a second pass.
 
-Run `tools/hand_check.sh` with Git, GCC, zlib development headers and an installed
+Run `tools/hand_check.sh` with curl, tar, sha256sum, GCC, zlib development headers and an installed
 CLI. It caches pinned sources in `out/hand`, checks the cJSON test output
 and inih baseline, compares encoded PNG and compressed bytes, and verifies
 the zlib round trip. The script downloads and runs upstream examples.
