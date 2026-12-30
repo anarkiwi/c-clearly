@@ -13,7 +13,7 @@ from typing import Callable, NamedTuple
 from pycparser import c_ast
 
 from . import query as q
-from . import driver, passes, undo, volatiles
+from . import driver, local_edits, passes, undo, volatiles
 from .carry import carried
 from .consts import specialised
 from .derive import derivable, derived
@@ -915,6 +915,25 @@ def _transform(unit, status, carries, recut):
     )
 
 
+def _guarded_unit(unit, functions):
+    """Establish new reads before declaration liveness or source partitioning."""
+    manager = passes.Manager(unit)
+    if b"goto" in unit.text:
+        groups = [
+            edits
+            for fd in unit.functions
+            if functions is None or fd.decl.name in functions
+            if (
+                edits := manager.discover(
+                    "error_guards", local_edits.error_guards, manager.analysis(fd)
+                )
+            )
+        ]
+        if groups:
+            manager.refresh(groups)
+    return manager
+
+
 def _selected(manager, functions):
     unit = manager.unit
     ok = spliceable(unit)
@@ -953,9 +972,10 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     as written: its bytes that are not UTF-8 are held as :data:`BYTES` holds them."""
     if b"__LINE__" in unit.text or b"__COUNTER__" in unit.text:
         return unit.text.decode(errors=BYTES)
+    manager = _guarded_unit(unit, functions)
+    unit = manager.unit
     taken = {s.name for s in unit.symbols.values() if s.function is None}
     made, defined, groups = [], set(), []
-    manager = passes.Manager(unit)
     partition = Partition(manager, taken)
     transform = _transform(unit, status, carries, recut)
     for analysis, eligible in _selected(manager, functions):

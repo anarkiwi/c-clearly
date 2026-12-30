@@ -15,6 +15,7 @@ from pycparser import c_ast
 from . import query as q
 from .front import LABELS, Opaque
 from . import ints
+from .truth import Truth
 
 #: Declarations of variables a function owns, when automatic and never addressed.
 OWNED = ("VarDecl", "ParmVarDecl")
@@ -81,6 +82,14 @@ class CFG:
             for s in self.succ[x]:
                 out[s].append(x)
         return out
+
+    def fork(self):
+        """Share unchanged adjacency lists and AST nodes without sharing graph caches."""
+        graph = CFG()
+        graph.nodes = self.nodes.copy()
+        graph.origin = self.origin.copy()
+        graph.succ = self.succ.copy()
+        return graph
 
     def joins(self):
         """The reachable vertices control enters from two or more reachable ones."""
@@ -334,6 +343,15 @@ class Def(NamedTuple):
     node: object
     must: bool
     copy: tuple | None
+
+    @property
+    def value(self):
+        """Expression producing this definition, excluding a plain destination."""
+        if isinstance(self.node, c_ast.Decl):
+            return self.node.init
+        if isinstance(self.node, c_ast.Assignment) and self.node.op == "=":
+            return self.node.rvalue
+        return self.node
 
 
 class TemporaryPart(NamedTuple):
@@ -757,12 +775,7 @@ class Flow:  # pylint: disable=too-many-instance-attributes
 
     def _value(self, d):
         """``(reads, writes)`` of definition ``d``'s value, its own store aside."""
-        n = d.node
-        if isinstance(n, c_ast.Decl):
-            n = n.init
-        elif isinstance(n, c_ast.Assignment) and n.op == "=":
-            n = n.rvalue
-        r, w = footprint(self.unit, n, self.calls)
+        r, w = footprint(self.unit, d.value, self.calls)
         return r, w - {d.var}
 
     def _dirty(self, rd, value, bit):
@@ -922,6 +935,11 @@ class Analysis:
     def switch_arms(self):
         """Direct labels and their statement depth, including nested switches."""
         return self._structure[1]
+
+    @functools.cached_property
+    def truth(self):
+        """Path-dependent integer facts for this source revision."""
+        return Truth(self.flow, solve)
 
     @functools.cached_property
     def flow(self):

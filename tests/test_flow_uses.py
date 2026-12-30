@@ -100,3 +100,46 @@ def test_goto_bypasses_initializer(cc):
     assert len(context.flow.definitions(use)) == 1
     assert context.flow.source(use) is None
     assert context.flow.copy_at(use) is None
+
+
+@pytest.mark.parametrize(
+    "test,expected",
+    [
+        ("a", True),
+        ("!a", False),
+        ("a == 0", False),
+        ("0 != a", True),
+        ("0 == !a", None),
+        ("a != 1", None),
+    ],
+)
+def test_truth_edges(cc, test, expected):
+    """Each branch refines the tested parameter until the paths join."""
+    context = analysis(cc, f"if({test}) tick(); return a;")
+    branch, result = context.fd.body.block_items
+    sym = context.unit.symbol(result.expr)
+    truth = context.truth
+    assert truth.at(branch.iftrue, sym) is expected
+    assert truth.branch(branch.cond, False, sym) is (None if expected is None else not expected)
+    assert truth.at(result, sym) is None
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        ("int x;", None),
+        ("int x=1; if(b) x=2;", True),
+        ("int x=0; if(b) x=1;", None),
+        ("int x; if(b) x=0; else x=0;", False),
+        ("int x=0; b && (x=a);", None),
+        ("int x=0; x++;", None),
+        ("int x=a; while(x) x=tick();", False),
+        ("int x=a; switch(x){case 1: return b;}", None),
+        ("unsigned char x=256;", None),
+    ],
+)
+def test_truth_join(cc, body, expected):
+    """Only agreeing facts survive every incoming edge and conversion."""
+    context = analysis(cc, body + "return x;")
+    result = context.fd.body.block_items[-1]
+    assert context.truth.at(result, context.unit.symbol(result.expr)) is expected

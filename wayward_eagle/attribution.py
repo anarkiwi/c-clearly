@@ -29,15 +29,8 @@ def _control(part):
 
 
 def _temporary(flow, part):
-    node = part.definition.node
-    if isinstance(node, c_ast.Decl):
-        value = node.init
-    elif isinstance(node, c_ast.Assignment) and node.op == "=":
-        value = node.rvalue
-    else:
-        value = node
     consumers = tuple(sorted({_label(flow.cfg.nodes[x]) for x, _ in part.uses}))
-    return _shape(value), part.merged, consumers
+    return _shape(part.definition.value), part.merged, consumers
 
 
 class Charge(NamedTuple):

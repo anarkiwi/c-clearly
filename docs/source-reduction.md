@@ -11,6 +11,22 @@ reparse replaces all node identities and invalidates the entire cache.
 Rejected batches leave facts intact. Normalized statement lists have their
 own graph and cleanup schedule.
 
+The `error_guards` pass runs before initializer liveness and partitioning.
+It can move `if (err) goto fail;` after a conditional assignment block
+when the skipped path proves `err` is zero. This introduces a read on that
+path, so the next analysis must see it before dropping initializers.
+Only the active preprocessing configuration supplies evidence. The edit
+keeps the check inside its preprocessing region.
+
+`Analysis.truth.at(node, symbol)` queries an evaluated graph node on entry.
+`branch(condition, taken, symbol)` queries an if or loop edge after evaluation.
+Results are true for nonzero, false for zero and `None` for unknown.
+The lazy analysis splits tested edges on a private graph and intersects
+facts at joins. It tracks unaliased automatic integers by declaration,
+excludes volatile and atomic objects, and kills facts on possible writes.
+Direct tests, negation, comparisons with zero and integer literals that fit
+both integer models can establish facts.
+
 For generated C, emit a complete translation unit including declarations.
 `load_source` takes text or bytes, uses Clang's standard input (`__FILE__`
 is `"<stdin>"`) and accepts the same include paths, flags and target as
