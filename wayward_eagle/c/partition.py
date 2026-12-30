@@ -1,12 +1,15 @@
 """Split complex source bodies at closed intervals of statements."""
 
 from collections import Counter
+from functools import partial
+from itertools import chain
 from typing import NamedTuple
 
 from pycparser import c_ast as c
 
 from . import flatten, local_edits, macro_regions, passes, planner, regions, query as q
-from .planner import THRESHOLD
+from .flow import Analysis
+from .planner import Cost, THRESHOLD
 from .front import Opaque, named
 from .model import INTEGERS
 from .printer import text as spelling
@@ -187,29 +190,84 @@ def _cut(unit, span, targets):
     return cut if cut.removed > 0 else None
 
 
-def _choose(unit, fd, score):
-    """Prefer a single cut that meets the limit, then disjoint cuts reducing excess."""
-    allowed = macro_regions.eligibility(unit, fd)
-    if not allowed:
-        return
+def _tails(unit, fd):
+    """A suffix of an else-if chain leaves an else block around the dispatch."""
+    for block, depth in _blocks(fd.body):
+        for node in q.statements(block):
+            suffixes = []
+            while isinstance(node, c.If) and isinstance(node.iffalse, c.If):
+                node = node.iffalse
+                suffixes.append(node)
+            for node in reversed(suffixes):
+                cost = q.cognitive(node)
+                if cost > THRESHOLD:
+                    break
+                if cost >= 3:
+                    original = q.cognitive(node, depth) - depth - 1
+                    yield _span(unit, [node], depth + 1, original, cost)
+
+
+class Choices(NamedTuple):
+    """Legal intervals and the independently funded selection for one caller."""
+
+    facts: Analysis
+    baseline: planner.Plan
+    candidates: list
+
+    def group(self, slots):
+        """Reserve at least one slot for every other required closure."""
+        score = self.facts.complexity
+        closed = not self.baseline.cost(score).over
+        limit = slots + int(closed)
+        target = score - THRESHOLD if closed else 0
+        candidates = [cut for cut in self.candidates if cut.span.cost >= 3]
+        options = tuple(
+            plan
+            for plan in planner.alternatives(candidates, limit, target)
+            if plan.removed >= target
+        )
+        if self.baseline not in options:
+            options += (self.baseline,)
+        return score, self.baseline, options
+
+
+def _discover(facts):
+    unit, fd, score = facts.unit, facts.fd, facts.complexity
+    if score <= THRESHOLD:
+        return None
+    if not _eligible(unit, fd) or not (allowed := macro_regions.eligibility(unit, fd)):
+        passes.record("partition", "safety_rejections")
+        return None
     targets = Counter(n.name for n in q.walk(fd.body) if isinstance(n, c.Goto))
-    candidates = []
-    for span in _spans(unit, fd):
-        if span and allowed(span) and (cut := _cut(unit, span, targets)):
-            candidates.append(cut)
-    passes.record("partition", "candidates", len(candidates))
-    if not candidates:
-        return
-    literal = macro_regions.literal_body(unit, fd)
-    if literal:
+
+    def cuts(spans):
+        for span in spans:
+            if span and allowed(span):
+                if cut := _cut(unit, span, targets):
+                    yield cut
+                else:
+                    passes.record("partition", "safety_rejections")
+
+    candidates = list(cuts(_spans(unit, fd)))
+    if macro_regions.literal_body(unit, fd):
         greedy = list(_greedy(candidates, score))
-        chosen = planner.intervals(candidates, score, len(greedy), sum(c.removed for c in greedy))
+        base = planner.intervals(candidates, score, len(greedy), sum(c.removed for c in greedy))
     else:
-        chosen = planner.intervals(candidates, score, 1)
-    if not literal and chosen.cost(score).excess:
-        return
-    passes.record("partition", "selected", len(chosen.cuts))
-    yield from chosen.cuts
+        base = planner.intervals(candidates, score, 1)
+        if base.cost(score).excess:
+            base = planner.Plan()
+    candidates.extend(cuts(_tails(unit, fd)))
+    passes.record("partition", "candidates", len(candidates))
+    return Choices(facts, base, candidates) if candidates else None
+
+
+def _plans(rows):
+    slots = sum(
+        len(r.baseline.cuts) - int(not r.baseline.cost(r.facts.complexity).over) for r in rows
+    )
+    if slots <= 0 or len(rows) < 2:
+        return tuple(r.baseline for r in rows)
+    return planner.allocate([r.group(slots) for r in rows])
 
 
 def _greedy(candidates, score):
@@ -344,12 +402,11 @@ def _render(analysis, cut, taken, declarations):
     )
 
 
-def _split(analysis, taken):
-    unit, fd = analysis.unit, analysis.fd
-    if analysis.complexity <= THRESHOLD or not _eligible(unit, fd):
-        return []
+def _split(analysis, taken, plan):
+    unit = analysis.unit
+    passes.record("partition", "selected", len(plan.cuts))
     edits, helpers = [], []
-    for cut in _choose(unit, fd, analysis.complexity):
+    for cut in plan.cuts:
         declarations = []
         refs = cut.refs.copy()
         for (a, b), sym in sorted(_private(analysis, cut)):
@@ -361,9 +418,62 @@ def _split(analysis, taken):
         helpers.append(helper)
         edits.append(edit)
     if helpers:
-        pos = unit.range(fd)[0].offset
+        pos = unit.range(analysis.fd)[0].offset
         edits.append((pos, pos, b"".join(helpers)))
     return edits
+
+
+def _functions(unit):
+    return {fd.decl.name: fd for fd in unit.functions}
+
+
+def _funded(rows, trial, functions):
+    """A partial extraction must not unlock an unfunded helper on the next run."""
+    for row in rows:
+        fd = functions[row.facts.fd.decl.name]
+        if q.cognitive(fd.body) <= THRESHOLD:
+            continue
+        if row.baseline.cuts:
+            if not row.baseline.cost(row.facts.complexity).over:
+                return False
+            continue
+        current = _discover(Analysis(trial, fd))
+        if current and current.baseline.cuts:
+            return False
+    return True
+
+
+def _review(rows, cleanup, reviewed, trial):
+    """Accept only a complete allocation whose rendered costs beat independent cuts."""
+    unit = rows[0].facts.unit
+    existing = _functions(unit)
+    names = {r.facts.fd.decl.name for r in rows}
+    helpers = _functions(trial).keys() - existing.keys()
+    text = cleanup(trial, functions=helpers).encode(errors=BYTES)
+    if text != trial.text:
+        trial = validated(trial, [[(0, len(trial.text), text)]], refresh=True)
+        if trial.text != text:
+            return None
+    functions = _functions(trial)
+    helpers = functions.keys() - existing.keys()
+    if not names <= functions.keys() or any(
+        not 3 <= q.cognitive(functions[n].body) <= THRESHOLD for n in helpers
+    ):
+        return None
+    budget = Cost.of([], Cost.functions([existing[n] for n in names]).gotos)
+    for row in rows:
+        budget = budget.combine(row.baseline.cost(row.facts.complexity))
+    actual = Cost.functions([functions[n] for n in names | helpers])._replace(helpers=len(helpers))
+    if (
+        budget.permits(actual)
+        and actual[:4] < budget[:4]
+        and actual.gotos <= budget.gotos
+        and actual.helpers <= budget.helpers
+        and _funded(rows, trial, functions)
+    ):
+        reviewed.update(helpers)
+        return trial
+    return None
 
 
 class Partition:
@@ -372,6 +482,7 @@ class Partition:
     def __init__(self, manager, taken):
         self.manager, self.taken = manager, taken
         self.pending = set()
+        self.reviewed = set()
 
     def local(self, analysis):
         """Reconsider local simplifications only after a source change."""
@@ -391,6 +502,41 @@ class Partition:
             if not any(a <= edit[0] and edit[1] <= b for a, b, _ in loops)
         ]
 
+    def _round(self, cleanup):
+        rows, groups = [], []
+        for fd in self.manager.unit.functions:
+            if fd.decl.name not in self.pending:
+                continue
+            facts = self.manager.analysis(fd)
+            if edits := self.local(facts):
+                groups.append(edits)
+            elif row := passes.run("partition", _discover, facts):
+                rows.append(row)
+            else:
+                self.pending.remove(fd.decl.name)
+        if groups:
+            return self.manager.refresh(groups)
+        baseline = tuple(row.baseline for row in rows)
+        plans = passes.run("allocate", _plans, rows)
+        if plans != baseline:
+            taken = self.taken.copy()
+            edits = list(
+                chain.from_iterable(
+                    _split(r.facts, taken, p) for r, p in zip(rows, plans) if p.cuts
+                )
+            )
+            if self.manager.refresh([edits], partial(_review, rows, cleanup, self.reviewed)):
+                passes.record("allocate", "accepted")
+                self.taken.update(taken)
+                return True
+            passes.record("allocate", "fallbacks")
+        for row, plan in zip(rows, baseline):
+            if plan.cuts:
+                groups.append(_split(row.facts, self.taken, plan))
+            else:
+                self.pending.remove(row.facts.fd.decl.name)
+        return self.manager.refresh(groups)
+
     def finish(self, groups, cleanup):
         """Reduce each remaining large body until no closed slice improves it."""
         manager = self.manager
@@ -402,16 +548,7 @@ class Partition:
         while True:
             unit = manager.unit
             self.taken.update(s.name for s in unit.symbols.values())
-            groups = []
-            for fd in unit.functions:
-                if fd.decl.name in self.pending:
-                    facts = manager.analysis(fd)
-                    edits = self.local(facts) or passes.run("partition", _split, facts, self.taken)
-                    if edits:
-                        groups.append(edits)
-                    else:
-                        self.pending.remove(fd.decl.name)
-            if not groups or not manager.refresh(groups):
+            if not self._round(cleanup):
                 break
-        helpers = {fd.decl.name for fd in unit.functions} - existing
+        helpers = {fd.decl.name for fd in unit.functions} - existing - self.reviewed
         return cleanup(unit, functions=helpers) if helpers else unit.text.decode(errors=BYTES)

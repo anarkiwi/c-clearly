@@ -146,7 +146,9 @@ formatter alone. `printer.render_each(groups, macros=None)` is `render` of each 
 record on standard error for each input. The `passes` object includes
 run counts, inclusive elapsed nanoseconds, skips, analysis builds and
 invalidations, and extraction candidates and selections where applicable.
-Nested times overlap. The Python equivalent is `with passes.profile() as stats:`
+The `partition` counters distinguish macro, directive and other safety
+rejections. The `allocate` counters track combinations pruned by budget
+or cost and report accepted allocations and fallbacks. Nested times overlap. The Python equivalent is `with passes.profile() as stats:`
 around `reduce_unit`, importing `passes` from `wayward_eagle.c`.
 
 See [source-derived reduction](source-reduction.md) for generated C input, API migration, use-site queries and cache lifetimes.
