@@ -13,7 +13,7 @@ from typing import Callable, NamedTuple
 from pycparser import c_ast
 
 from . import query as q
-from . import driver, volatiles
+from . import driver, passes, undo, volatiles
 from .carry import carried
 from .consts import specialised
 from .derive import derivable, derived
@@ -23,11 +23,12 @@ from .lockstep import advanced, lockstepped
 from .returns import selected
 from .extract import STATUS, At, Piece, call_sites, _extraction, _kinds, ending, extracted
 from .finish import finished
-from .flow import Analysis, without_dead_initializers
+from .flow import without_dead_initializers
 from .halves import recovered
 from .fold import folded
 from .front import Opaque
 from .partition import Partition
+from .planner import Cost
 from .listflow import Graph, unpassed
 from .outline import outlined
 from .source import BYTES, spliceable, rendered
@@ -47,7 +48,6 @@ from .stmt import (
     fallthrough,
     first_of,
     fresh,
-    gotos,
     iff,
     is_goto,
     is_site,
@@ -150,13 +150,8 @@ def _cuts(body, fn):
 
 
 def weight(pieces):
-    """``(gotos, cognitive complexity, statements of the largest)`` of ``pieces``, the first
-    two summed."""
-    return (
-        sum(sum(gotos(p.items).values()) for p in pieces),
-        sum(cost(p.items) for p in pieces),
-        max((size(p.items) for p in pieces), default=0),
-    )
+    """Canonical cost and largest statement count of a proposed decomposition."""
+    return Cost.pieces(pieces), max((size(p.items) for p in pieces), default=0)
 
 
 def joins_outlined(body, name, fn):
@@ -176,7 +171,7 @@ def joins_outlined(body, name, fn):
         )
         pieces, temps = [*pieces, *got], temps | more
     was, now = weight(plain[0]), weight(pieces)
-    if now == was or any(n > w for n, w in zip(now, was)):
+    if now >= was or now[1] > was[1] or now[0].gotos > was[0].gotos or not was[0].permits(now[0]):
         return body, fn, plain
     return new, fn2, (pieces, secs, temps)
 
@@ -606,8 +601,10 @@ def reduce_function(
         with volatiles.scope(volatile | volatiles.declared(fd, outer, volatile)):
             got = _reduce(fd, taken, context)
             if recut and got != [fd]:
-                got = cut_again(got, partial(_reduce, context=context), status, taken)
-            got = specialised(got, taken)
+                got = passes.run(
+                    "recut", cut_again, got, partial(_reduce, context=context), status, taken
+                )
+            got = passes.run("specialize", specialised, got, taken)
     finally:
         LOOP_DECLS.reset(token)
     if name is not None:
@@ -918,31 +915,35 @@ def _transform(unit, status, carries, recut):
     )
 
 
-def _selected(unit, functions):
+def _selected(manager, functions):
+    unit = manager.unit
     ok = spliceable(unit)
     for f in unit.functions:
         if functions is None or f.decl.name in functions:
-            yield Analysis(unit, f), id(f) in ok
+            yield manager.analysis(f), id(f) in ok
 
 
-def _costlier_breaks(fd, result):
-    """Reject loop reshaping that adds exit guards and raises total complexity."""
-
-    def breaks(body):
-        return sum(isinstance(st, c_ast.Break) for st in q.walk(body))
-
-    return sum(q.cognitive(g.body) for g in result) > q.cognitive(fd.body) and sum(
-        breaks(g.body) for g in result
-    ) > breaks(fd.body)
+def _canonical(body):
+    """Side-effect sequences and arithmetic updates exposed by split and undo."""
+    return len(q.commas(body)), sum(undo.step(n) is not None for n in q.walk(body))
 
 
 def _planned(transform, analysis, taken, carries):
     unit, f = analysis.unit, analysis.fd
     prepared, guards = driver.plan(unit, _prepare(analysis, carries), taken, _signature)
     got = transform(prepared, taken=taken - {f.decl.name}, volatile=volatiles.unit_names(unit, f))
-    if got == [prepared] and not guards or _costlier_breaks(f, guards + got):
+    if got == [prepared] and not guards:
         return None
-    return guards + got
+    result = guards + got
+    before = Cost.of([analysis.complexity])
+    after = Cost.of(q.cognitive(g.body) for g in result)
+    if not before.permits(after) and not (
+        len(result) == 1 and not after.excess and _canonical(result[0].body) < _canonical(f.body)
+    ):
+        passes.record("function", "cost_rejections")
+        return None
+    passes.record("function", "saved", before.total - after.total)
+    return result
 
 
 def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
@@ -954,19 +955,23 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
         return unit.text.decode(errors=BYTES)
     taken = {s.name for s in unit.symbols.values() if s.function is None}
     made, defined, groups = [], set(), []
-    partition = Partition(unit, taken)
+    manager = passes.Manager(unit)
+    partition = Partition(manager, taken)
     transform = _transform(unit, status, carries, recut)
-    for analysis, eligible in _selected(unit, functions):
-        f = analysis.fd
-        got = _planned(transform, analysis, taken, carries) if eligible else None
+    for analysis, eligible in _selected(manager, functions):
+        got = (
+            passes.run("function", _planned, transform, analysis, taken.copy(), carries)
+            if eligible
+            else None
+        )
         if not got:
             groups.append(partition.local(analysis))
             continue
         taken |= {g.decl.name for g in got}
         got = [g for g in got if not (is_helper(g) and g.decl.name in defined)]
         defined.update(g.decl.name for g in got if is_helper(g))
-        if len(got) > 1 or not q.equal(got[0].body, f.body):
-            made.append((f, prototypes(got) + got))
+        if len(got) > 1 or not q.equal(got[0].body, analysis.fd.body):
+            made.append((analysis.fd, prototypes(got) + got))
     groups.extend(rendered(unit, made))
     return partition.finish(
         [g for g in groups if g],

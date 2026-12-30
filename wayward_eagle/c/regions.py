@@ -1,6 +1,5 @@
 """Outline independent control regions of generated C without expanding its macros."""
 
-from collections import defaultdict
 import re
 from typing import NamedTuple
 
@@ -8,7 +7,7 @@ from pycparser import c_ast as c
 
 from . import contracts, query as q
 from .fixedguard import edits as fixed
-from .flow import Flow, solve
+from .flow import Analysis, solve
 from .front import Opaque
 from .model import INTEGERS
 from .source import splice
@@ -33,15 +32,17 @@ class Region(NamedTuple):
     exits: tuple
 
 
-def _declaration(unit, sym):
+def declaration(unit, sym):
     """Source interval of a simple uninitialized declaration on its own line."""
     a, b = unit.range(sym.node)
+    if not a or not b or a.file != unit.path or b.file != unit.path:
+        return None
     left = unit.text.rfind(b"\n", 0, a.offset) + 1
     right = unit.text.find(b"\n", b.offset)
     if a.macro or b.macro or right < 0 or sym.node.init is not None:
         return None
-    line = unit.text[left:right].decode().strip()
-    if line != f"{sym.type.qual} {sym.name};":
+    line = unit.text[left:right].strip()
+    if line != f"{sym.type.qual} {sym.name};".encode():
         return None
     return left, right + 1
 
@@ -50,46 +51,40 @@ class _Scope:
     """Liveness and definite definitions across a single-entry region."""
 
     def __init__(self, unit, fd):
-        flow = Flow(unit, fd)
+        self.analysis = Analysis(unit, fd)
+        flow = self.analysis.flow
         self.unit = unit
-        self.refs = _refs(unit, fd)
-        self.cfg = flow.cfg
-        self.live = flow.liveness()
         self.bits = {key: 1 << i for i, key in enumerate(sorted(flow.own))}
-        gen = [0] * len(self.cfg.nodes)
+        gen = [0] * len(flow.cfg.nodes)
         kill = gen.copy()
         for d in flow.defs:
             if isinstance(d.node, c.Decl) and d.node.init is None:
                 kill[d.vertex] |= self.bits[d.var]
             elif d.must:
                 gen[d.vertex] |= self.bits[d.var]
-        self.assigned = solve(self.cfg, gen, kill, sum(self.bits.values()))[0]
+        self.assigned = solve(flow.cfg, gen, kill, sum(self.bits.values()))[0]
 
-    def entry(self, nodes):
-        """Unique incoming control-flow vertex for a candidate."""
-        inside = {
-            i for i in self.cfg.order if self.cfg.nodes[i] in nodes or self.cfg.origin[i] in nodes
-        }
-        entry = [i for i in inside if any(p not in inside for p in self.cfg.pred[i])]
-        return entry[0] if len(entry) == 1 else None
+    def assigned_at(self, key, start):
+        """Whether a read at entry has a definition on every incoming path."""
+        return self.bits[key] & self.assigned[start]
 
     def capture(self, body, nodes):
         """Move private scratch only when it cannot carry a value across calls."""
-        start = self.entry(nodes)
+        start = self.analysis.entry(nodes)
         if start is None:
             return None
         args, temps = [], []
         writes = q.writes(body)
-        for key, uses in self.refs.items():
+        for key, uses in self.analysis.references.items():
             sym = self.unit.symbols[key]
             if sym.node in nodes or uses.isdisjoint(nodes):
                 continue
             if key not in self.bits or sym.type.canon not in INTEGERS or sym.attrs or not sym.node:
                 return None
-            if sym.name not in writes and self.bits[key] & self.assigned[start]:
+            if sym.name not in writes and self.assigned_at(key, start):
                 args.append(sym)
-            elif uses <= nodes and sym.kind == "VarDecl" and key not in self.live[start]:
-                span = _declaration(self.unit, sym)
+            elif uses <= nodes and sym.kind == "VarDecl" and key not in self.analysis.live[start]:
+                span = declaration(self.unit, sym)
                 if not span:
                     return None
                 temps.append(span)
@@ -133,16 +128,6 @@ def _exits(unit, nodes):
         ):
             return None
     return tuple(exits)
-
-
-def _refs(unit, fd):
-    refs = defaultdict(set)
-    for n in q.walk(fd.body):
-        if isinstance(n, c.ID):
-            sym = unit.symbol(n)
-            if sym and sym.function is not None:
-                refs[sym.id].add(n)
-    return refs
 
 
 def _gain(unit, body, depth, guards):

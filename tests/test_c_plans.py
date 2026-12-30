@@ -4,6 +4,7 @@ from conftest import behaves, deep
 from wayward_eagle.c import extract as ex
 from wayward_eagle.c import reduce as r
 from wayward_eagle.c import recut
+from wayward_eagle.c.planner import Cost
 
 
 def test_share_conditional_suffix(tmp_path):
@@ -43,8 +44,8 @@ def test_complex_worklist(cc):
 def test_cost_dominance():
     """Penalize extra calls and parameters unless both complexity objectives improve."""
     # pylint: disable=protected-access
-    old = ex._Price(45, 27, 1, 3, 4, 1, 44)
+    old = ex._Price(Cost.of([27, 10, 8], arguments=4), 1, 44)
     assert old._replace(depth=0).improves(old)
-    assert not old._replace(total=42, parameters=6).improves(old)
-    assert old._replace(total=42, peak=22, over=0, parameters=6).improves(old)
-    assert not old._replace(total=42, peak=26, over=2).improves(old)
+    assert not old._replace(cost=Cost.of([27, 10, 5], arguments=6)).improves(old)
+    assert old._replace(cost=Cost.of([22, 10, 10], arguments=6)).improves(old)
+    assert not old._replace(cost=Cost.of([26, 26, 0], arguments=4)).improves(old)

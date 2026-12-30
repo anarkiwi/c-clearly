@@ -5,12 +5,12 @@ from typing import NamedTuple
 
 from pycparser import c_ast as c
 
-from . import flatten, local_edits, query as q
-from .extract import THRESHOLD
-from .flow import Analysis
+from . import flatten, local_edits, macro_regions, passes, planner, regions, query as q
+from .planner import THRESHOLD
 from .front import Opaque, named
+from .model import INTEGERS
 from .printer import text as spelling
-from .source import BYTES, DIRECTIVE, MACRO, plain_body, splice, validated
+from .source import BYTES, MACRO, plain_body, splice, validated
 from .stmt import fresh
 
 
@@ -75,6 +75,11 @@ def _ranges(unit, block, depth):
                 yield _span(unit, items[i : j + 1], depth, original, cost)
 
 
+def _spans(unit, fd):
+    for block, depth in _blocks(fd.body):
+        yield from _ranges(unit, block, depth)
+
+
 def _eligible(unit, fd):
     if not plain_body(unit, fd) or fd.decl.attributes:
         return False
@@ -82,14 +87,9 @@ def _eligible(unit, fd):
     if not loc or loc.macro or loc.file != unit.path:
         return False
     data = unit.text[loc.offset : unit.range(fd)[1].offset]
-    if (
-        DIRECTIVE.search(data)
-        or b"__func__" in data
-        or b"__FUNCTION__" in data
-        or b"__PRETTY_FUNCTION__" in data
-    ):
+    if b"__func__" in data or b"__FUNCTION__" in data or b"__PRETTY_FUNCTION__" in data:
         return False
-    return _movable(fd) and q.outside_macros(unit, fd.body)
+    return _movable(fd)
 
 
 def _local_type(n):
@@ -137,6 +137,7 @@ class Cut(NamedTuple):
     span: Span
     refs: dict
     exits: dict
+    jumps_saved: int = 0
 
     @property
     def removed(self):
@@ -177,18 +178,41 @@ def _cut(unit, span, targets):
     refs = _capture(unit, set(nodes))
     if refs is None:
         return None
-    cut = Cut(span, refs, exits)
+    groups = [group for key, group in exits.items() if key.startswith("goto ")]
+    if groups:
+        moved = {node for group in groups for node in group}
+        charges = sum(part.node in moved for part in q.cognitive_parts(body))
+        span = span._replace(cost=span.cost - charges)
+    cut = Cut(span, refs, exits, sum(len(group) - 1 for group in groups))
     return cut if cut.removed > 0 else None
 
 
 def _choose(unit, fd, score):
     """Prefer a single cut that meets the limit, then disjoint cuts reducing excess."""
+    allowed = macro_regions.eligibility(unit, fd)
+    if not allowed:
+        return
     targets = Counter(n.name for n in q.walk(fd.body) if isinstance(n, c.Goto))
     candidates = []
-    for block, depth in _blocks(fd.body):
-        for span in _ranges(unit, block, depth):
-            if span and (cut := _cut(unit, span, targets)):
-                candidates.append(cut)
+    for span in _spans(unit, fd):
+        if span and allowed(span) and (cut := _cut(unit, span, targets)):
+            candidates.append(cut)
+    passes.record("partition", "candidates", len(candidates))
+    if not candidates:
+        return
+    literal = macro_regions.literal_body(unit, fd)
+    if literal:
+        greedy = list(_greedy(candidates, score))
+        chosen = planner.intervals(candidates, score, len(greedy), sum(c.removed for c in greedy))
+    else:
+        chosen = planner.intervals(candidates, score, 1)
+    if not literal and chosen.cost(score).excess:
+        return
+    passes.record("partition", "selected", len(chosen.cuts))
+    yield from chosen.cuts
+
+
+def _greedy(candidates, score):
     while candidates and score > THRESHOLD:
 
         def price(cut):
@@ -267,7 +291,33 @@ def _joined(args):
     return line if len(line) <= 60 else "\n    " + ",\n    ".join(args)
 
 
-def _render(unit, fd, cut, taken):
+def _private(analysis, cut):
+    """Only scratch variables local to the region and dead at entry can move."""
+    movable = {
+        sym: span
+        for sym in cut.refs
+        if sym.kind == "VarDecl"
+        and sym.type.canon in INTEGERS
+        and (span := regions.declaration(analysis.unit, sym))
+    }
+    if not movable or not macro_regions.literal_body(analysis.unit, analysis.fd):
+        return []
+    nodes = set(q.walk(c.Compound(list(cut.span.items))))
+    entry = analysis.entry(nodes)
+    if entry is None:
+        return []
+    return [
+        (span, sym)
+        for sym, span in movable.items()
+        if span[1] <= cut.span.start
+        and sym.id in analysis.flow.own
+        and sym.id not in analysis.live[entry]
+        and analysis.references[sym.id] <= nodes
+    ]
+
+
+def _render(analysis, cut, taken, declarations):
+    fd = analysis.fd
     name = fresh(fd.decl.name + "_part", taken)
     taken.add(name)
     params, args, edits = _arguments(cut.refs, taken)
@@ -275,26 +325,39 @@ def _render(unit, fd, cut, taken):
     if "return" in cut.exits and not q.is_void(fd.decl.type.type):
         record = "struct " + fresh(name + "_result", taken)
         prefix = f"{record} {{ int action; {_decl(fd.decl.type.type,'value')}; }};\n"
-    edits.extend(_signals(unit, cut.exits, record))
-    body = splice(unit.text, cut.span.start, cut.span.end, edits)
+    edits.extend(_signals(analysis.unit, cut.exits, record))
+    body = splice(analysis.unit.text, cut.span.start, cut.span.end, edits)
     site = _dispatch(f"{name}({_joined(args)})", cut.exits, record, taken)
-    typ = record or ("int" if cut.exits else "void")
-    head = f"{prefix}static {typ} {name}({_joined(params) or 'void'}) {{\n".encode()
+    head = (
+        f"{prefix}static {record or ('int' if cut.exits else 'void')} "
+        f"{name}({_joined(params) or 'void'}) {{\n"
+    ).encode()
     tail = (
         f"\n  return ({record}){{0}};\n}}\n".encode()
         if record
         else (b"\n  return 0;\n}\n" if cut.exits else b"\n}\n")
     )
-    return head + b"  " + body + tail, (cut.span.start, cut.span.end, ("{ " + site + " }").encode())
+    return head + declarations + b"  " + body + tail, (
+        cut.span.start,
+        cut.span.end,
+        ("{ " + site + " }").encode(),
+    )
 
 
-def _split(unit, fd, taken):
-    score = q.cognitive(fd.body)
-    if score <= THRESHOLD or not _eligible(unit, fd):
+def _split(analysis, taken):
+    unit, fd = analysis.unit, analysis.fd
+    if analysis.complexity <= THRESHOLD or not _eligible(unit, fd):
         return []
     edits, helpers = [], []
-    for cut in _choose(unit, fd, score):
-        helper, edit = _render(unit, fd, cut, taken)
+    for cut in _choose(unit, fd, analysis.complexity):
+        declarations = []
+        refs = cut.refs.copy()
+        for (a, b), sym in sorted(_private(analysis, cut)):
+            del refs[sym]
+            edits.append((a, b, b""))
+            declarations.append(unit.text[a:b])
+        passes.record("partition", "private_locals", len(declarations))
+        helper, edit = _render(analysis, cut._replace(refs=refs), taken, b"".join(declarations))
         helpers.append(helper)
         edits.append(edit)
     if helpers:
@@ -306,16 +369,21 @@ def _split(unit, fd, taken):
 class Partition:
     """Plan source edits and refresh identities before splitting regions."""
 
-    def __init__(self, unit, taken):
-        self.unit, self.taken = unit, taken
+    def __init__(self, manager, taken):
+        self.manager, self.taken = manager, taken
         self.pending = set()
 
     def local(self, analysis):
-        """Simplify local control and array initialization without hoisting."""
+        """Reconsider local simplifications only after a source change."""
+        return self.manager.discover("local", self._local, analysis)
+
+    def _local(self, analysis):
         unit, fd = analysis.unit, analysis.fd
         loops = []
-        if q.cognitive(fd.body) > THRESHOLD:
+        if analysis.complexity > THRESHOLD:
             self.pending.add(fd.decl.name)
+            if _eligible(unit, fd) and (guards := local_edits.terminal(unit, fd)):
+                return guards
             loops = list(flatten.edits(unit, fd, analysis, self.taken))
         return loops + [
             edit
@@ -325,23 +393,25 @@ class Partition:
 
     def finish(self, groups, cleanup):
         """Reduce each remaining large body until no closed slice improves it."""
+        manager = self.manager
         if not self.pending:
-            return validated(self.unit, groups)
-
-        self.taken.update(m.decode() for m in MACRO.findall(self.unit.text))
-        unit = validated(self.unit, groups, refresh=True)
+            return passes.run("validate", validated, manager.unit, groups)
+        self.taken.update(m.decode() for m in MACRO.findall(manager.unit.text))
+        manager.refresh(groups)
         existing = set(self.taken)
         while True:
+            unit = manager.unit
             self.taken.update(s.name for s in unit.symbols.values())
             groups = []
             for fd in unit.functions:
                 if fd.decl.name in self.pending:
-                    edits = self.local(Analysis(unit, fd)) or _split(unit, fd, self.taken)
+                    facts = manager.analysis(fd)
+                    edits = self.local(facts) or passes.run("partition", _split, facts, self.taken)
                     if edits:
                         groups.append(edits)
-            changed = validated(unit, groups, refresh=True)
-            if changed is unit:
+                    else:
+                        self.pending.remove(fd.decl.name)
+            if not groups or not manager.refresh(groups):
                 break
-            unit = changed
         helpers = {fd.decl.name for fd in unit.functions} - existing
         return cleanup(unit, functions=helpers) if helpers else unit.text.decode(errors=BYTES)

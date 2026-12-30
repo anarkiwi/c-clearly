@@ -142,6 +142,13 @@ formatter alone. `printer.render_each(groups, macros=None)` is `render` of each 
 
 ## Reducing
 
+`wayward-eagle reduce --pass-stats input.c -o reduced.c` emits a JSON
+record on standard error for each input. The `passes` object includes
+run counts, inclusive elapsed nanoseconds, skips, analysis builds and
+invalidations, and extraction candidates and selections where applicable.
+Nested times overlap. The Python equivalent is `with passes.profile() as stats:`
+around `reduce_unit`, importing `passes` from `wayward_eagle.c`.
+
 See [source-derived reduction](source-reduction.md) for generated C input, API migration, use-site queries and cache lifetimes.
 
 `reduce_function(fd, noreturn=frozenset(), status=None, taken=frozenset(), outer=None, *,

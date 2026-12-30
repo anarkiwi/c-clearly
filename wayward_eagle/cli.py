@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import sys
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from pycparser import c_ast
 from tqdm import tqdm
 
 from . import cursors
-from .c import load, reduce_unit, regions
+from .c import load, passes, reduce_unit, regions
 from .c.reduce import BYTES
 from .census import READERS, Unit, census_all
 
@@ -48,6 +49,11 @@ def _arguments(argv):
     red.add_argument("-j", "--jobs", type=int)
     red.add_argument("-o", dest="out", default=None, metavar="OUT.c")
     red.add_argument("-I", dest="include", action="append", default=[], metavar="DIR")
+    red.add_argument(
+        "--pass-stats",
+        action="store_true",
+        help="write per-file pass counters and timings to stderr",
+    )
     red.add_argument("--status-type", default="int", help="type of exit codes (default int)")
     red.add_argument(
         "--carries",
@@ -81,7 +87,9 @@ def _cursors(args):
 
 def _reduce(path, args):
     status = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType([args.status_type]))
-    text = reduce_unit(load(path, args.include), status, carries=args.carries, recut=args.recut)
+    unit = load(path, args.include)
+    with passes.profile() if args.pass_stats else nullcontext() as stats:
+        text = reduce_unit(unit, status, carries=args.carries, recut=args.recut)
     data = text.encode(errors=BYTES)
     if args.out_dir:
         (args.out_dir / path.name).write_bytes(data)
@@ -89,11 +97,17 @@ def _reduce(path, args):
         Path(args.out).write_bytes(data)
     else:
         sys.stdout.buffer.write(data)
+    return {"file": str(path), "passes": stats} if stats is not None else None
+
+
+def _report(profile):
+    if profile is not None:
+        print(json.dumps(profile, sort_keys=True), file=sys.stderr)
 
 
 def _batch(args):
     if not args.out_dir:
-        _reduce(args.files[0], args)
+        _report(_reduce(args.files[0], args))
         return 0
     inputs = {f.resolve() for f in args.files}
     targets = [args.out_dir / path.name for path in args.files]
@@ -107,8 +121,9 @@ def _batch(args):
     with multiprocessing.get_context("forkserver").Pool(jobs) as pool:
         paths, args.files = args.files, None
         done = pool.imap_unordered(partial(_reduce, args=args), paths)
-        for _ in tqdm(done, total=len(targets), desc="reduce", unit="file"):
-            pass
+        reports = list(tqdm(done, total=len(targets), desc="reduce", unit="file"))
+    for report in reports:
+        _report(report)
     return 0
 
 

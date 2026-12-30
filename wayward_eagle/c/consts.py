@@ -9,7 +9,8 @@ import copy
 
 from pycparser import c_ast
 
-from . import ints
+from . import ints, passes
+from .planner import Cost
 from . import query as q
 from .flow import parameters
 from .stmt import block, braced, children, ends_in_jump, fresh, rebuild
@@ -33,9 +34,9 @@ class _Pieces:  # pylint: disable=too-few-public-methods
 
     def run(self):
         """The functions, rewritten until no piece takes a constant parameter."""
-        for _ in range(4 * len(self.funcs) + 4):
-            if not self._step():
-                break
+        # Specialization strictly decreases arity along each call variant.
+        while self._step():
+            passes.record("specialize", "changes")
         return self.funcs
 
     def _pieces(self):
@@ -49,37 +50,27 @@ class _Pieces:  # pylint: disable=too-few-public-methods
             calls = sites.get(name, [])
             if not calls or any(c is None for c in calls):
                 continue
-            changed = q.writes(f.body) | q.addressed(f.body)
-            for k, p in enumerate(parameters(f)):
-                if p.name in changed:
-                    continue
-                values = {c[k] for c in calls}
-                if None in values:
-                    continue
-                if len(values) == 1:
-                    self._substitute(f, k, values.pop())
-                    return True
-                if len(values) <= VALUES and self._split(f, k, sorted(values)):
-                    return True
+            fixed, alternatives = _bindings(f, calls)
+            if fixed:
+                self.funcs = [
+                    _without(f, fixed) if g is f else _dropped(g, name, fixed) for g in self.funcs
+                ]
+                return True
+            if any(self._split(f, k, values) for k, values in alternatives):
+                return True
         return False
-
-    def _substitute(self, f, k, value):
-        """Piece ``f`` with parameter ``k`` the constant ``value``, dropped at every call."""
-        name, param = f.decl.name, parameters(f)[k].name
-        new = _without(f, k, value, param)
-        self.funcs = [new if g is f else _dropped(g, name, {k: None}) for g in self.funcs]
 
     def _split(self, f, k, values):
         """Piece ``f`` inlined at its calls (where it fits), else specialised per value of
         parameter ``k`` where that strictly lowers the total cognitive complexity and adds
         no memory access; whether it was either."""
-        name, param = f.decl.name, parameters(f)[k].name
+        name = f.decl.name
         to_type = parameters(f)[k].type
         pinned = [_redirected(g, name, k, None, to_type) for g in self.funcs]
         best = _inlined(pinned, pinned[self.funcs.index(f)])
         if best is None:
             names = [fresh(f"{name}_{v}", self.taken) for v in values]
-            copies = [_without(f, k, v, param, n) for v, n in zip(values, names)]
+            copies = [_without(f, {k: v}, n) for v, n in zip(values, names)]
             spec = [h for g in self.funcs for h in ([g] if g is not f else copies)]
             spec = [_redirected(g, name, k, dict(zip(values, names)), to_type) for g in spec]
             if not _better(spec, self.funcs):
@@ -93,11 +84,8 @@ class _Pieces:  # pylint: disable=too-few-public-methods
 def _better(new, old):
     """Whether functions ``new`` have a lower total cognitive complexity than ``old`` and
     access memory (subscripts and dereferences) no more often."""
-    return _complexity(new) < _complexity(old) and _accesses(new) <= _accesses(old)
-
-
-def _complexity(functions):
-    return sum(q.cognitive(f.body) for f in functions)
+    before, after = Cost.functions(old), Cost.functions(new)
+    return before.permits(after) and after.total < before.total and _accesses(new) <= _accesses(old)
 
 
 def _accesses(functions):
@@ -109,6 +97,23 @@ def _accesses(functions):
 
 
 # Values at call sites.
+
+
+def _bindings(f, calls):
+    """Separate common arguments from parameters needing distinct versions."""
+    changed = q.writes(f.body) | q.addressed(f.body)
+    fixed, alternatives = {}, []
+    for k, param in enumerate(parameters(f)):
+        if param.name in changed:
+            continue
+        values = {c[k] for c in calls}
+        if None in values:
+            continue
+        if len(values) == 1:
+            fixed[k] = values.pop()
+        elif len(values) <= VALUES:
+            alternatives.append((k, sorted(values)))
+    return fixed, alternatives
 
 
 def _sites(functions, pieces):
@@ -263,15 +268,17 @@ def _fixed(cond, truth):
 # Rewrites.
 
 
-def _without(f, k, value, param, name=None):
-    """Piece ``f`` (renamed ``name``) with parameter ``k`` gone, each read of it ``value``."""
+def _without(f, fixed, name=None):
+    """Drop all common arguments in a single copy of a piece."""
+    params = parameters(f)
+    values = {params[k].name: ints.constant(v) for k, v in fixed.items()}
     f = copy.deepcopy(f)
     args = f.decl.type.args
-    args.params = [p for j, p in enumerate(args.params) if j != k] or [_void()]
+    args.params = [p for j, p in enumerate(args.params) if j not in fixed] or [_void()]
     if name is not None:
         f.decl.name = name
         f.decl.type.type.declname = name
-    f.body = simplified(_replaced(f.body, param, value))
+    f.body = simplified(_substituted(f.body, values))
     return f
 
 
@@ -285,11 +292,15 @@ def _replaced(n, name, value):
     """``n`` with each read of variable ``name`` the expression ``value`` (an int its
     literal), ``n`` itself too."""
     value = ints.constant(value) if isinstance(value, int) else value
+    return _substituted(n, {name: value})
+
+
+def _substituted(n, values):
     wrapper = c_ast.Compound([n])
     for c in q.walk(wrapper):
         for attr, kid in list(_kids(c)):
-            if isinstance(kid, c_ast.ID) and kid.name == name:
-                _set(c, attr, copy.deepcopy(value))
+            if isinstance(kid, c_ast.ID) and kid.name in values:
+                _set(c, attr, copy.deepcopy(values[kid.name]))
     return wrapper.block_items[0]
 
 

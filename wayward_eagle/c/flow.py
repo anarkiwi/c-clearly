@@ -7,7 +7,7 @@ from __future__ import annotations
 import copy
 import functools
 import operator
-from collections import deque
+from collections import defaultdict, deque
 from typing import NamedTuple
 
 from pycparser import c_ast
@@ -872,11 +872,39 @@ def bare(canon):
     return canon
 
 
-class Analysis:  # pylint: disable=too-few-public-methods
+class Analysis:
     """Lazy dataflow shared by source-level rewrites of the original function."""
 
     def __init__(self, unit, fd):
         self.unit, self.fd = unit, fd
+
+    @functools.cached_property
+    def references(self):
+        """Uses by declaration identity in this revision, including writes."""
+        refs = defaultdict(set)
+        for n in q.walk(self.fd.body):
+            if isinstance(n, c_ast.ID):
+                sym = self.unit.symbol(n)
+                if sym and sym.function is not None:
+                    refs[sym.id].add(n)
+        return refs
+
+    @functools.cached_property
+    def live(self):
+        """Owned symbols live on entry to each control-flow vertex."""
+        return self.flow.liveness()
+
+    def entry(self, nodes):
+        """Unique incoming control-flow vertex for a candidate."""
+        cfg = self.flow.cfg
+        inside = {i for i in cfg.order if cfg.nodes[i] in nodes or cfg.origin[i] in nodes}
+        entry = [i for i in inside if any(p not in inside for p in cfg.pred[i])]
+        return entry[0] if len(entry) == 1 else None
+
+    @functools.cached_property
+    def complexity(self):
+        """Cognitive cost of this original body, before any source edits."""
+        return q.cognitive(self.fd.body)
 
     @functools.cached_property
     def flow(self):

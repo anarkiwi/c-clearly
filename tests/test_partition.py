@@ -72,7 +72,6 @@ def test_multiple_rounds():
         "int a[n]; int v=0;",
         "int v=0; (void)__func__;",
         "int v=0; (void)__builtin_expect(n,1);",
-        "int v=VALUE;",
     ],
 )
 def test_scope_barriers(decl):

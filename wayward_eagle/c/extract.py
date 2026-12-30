@@ -13,7 +13,8 @@ from typing import Callable, NamedTuple
 from pycparser import c_ast
 
 from . import query as q
-from . import volatiles
+from . import passes, volatiles
+from .planner import Cost, THRESHOLD
 from .listflow import Graph
 from .stmt import (
     always,
@@ -46,8 +47,6 @@ from .stmt import (
     writes,
 )
 
-#: The cognitive complexity above which nested blocks are extracted (SonarQube's default).
-THRESHOLD = 25
 #: The statement budget of a printed page.
 SIZE = 60
 #: What a function returning an exit code returns (:class:`Piece`).
@@ -565,35 +564,27 @@ def _depth(pieces):
 class _Price(NamedTuple):
     """Objectives minimized together, using statement count for source growth."""
 
-    total: int
-    peak: int
-    over: int
-    functions: int
-    parameters: int
+    cost: Cost
     depth: int
     statements: int
 
     def improves(self, other):
-        """Break Pareto ties only for strictly lower total and peak complexity."""
-        dominates = self != other and all(a <= b for a, b in zip(self, other))
-        return dominates or (
-            self.total < other.total and self.peak < other.peak and self.over <= other.over
+        """Allow extra interface costs only for a strict drop in total and peak."""
+        if not other.cost.permits(self.cost):
+            return False
+        if self.cost.total < other.cost.total and self.cost.peak < other.cost.peak:
+            return True
+        return (
+            self != other
+            and self.depth <= other.depth
+            and self.statements <= other.statements
+            and all(a <= b for a, b in zip(self.cost, other.cost))
         )
 
 
 def _price(result):
-    """Plan objectives including nested exit tests and generated call overhead."""
     pieces, _ = result
-    scores = [cost(p.items) for p in pieces]
-    return _Price(
-        sum(scores),
-        max(scores),
-        sum(v > THRESHOLD for v in scores),
-        len(pieces),
-        sum(len(p.args) for p in pieces),
-        _depth(pieces),
-        sum(size(p.items) for p in pieces),
-    )
+    return _Price(Cost.pieces(pieces), _depth(pieces), sum(size(p.items) for p in pieces))
 
 
 def extracted(name, args, items, fn, ret=None):
@@ -607,7 +598,9 @@ def extracted(name, args, items, fn, ret=None):
     if len(greedy[0]) == 1 or size(items) > SIZE:
         return greedy
     planned = plan(True)
-    return planned if _price(planned).improves(_price(greedy)) else greedy
+    better = _price(planned).improves(_price(greedy))
+    passes.record("extract", "disjoint" if better else "greedy")
+    return planned if better else greedy
 
 
 def _guarded_calls(st):

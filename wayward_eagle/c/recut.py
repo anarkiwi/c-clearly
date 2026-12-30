@@ -5,8 +5,7 @@ from typing import NamedTuple
 from pycparser import c_ast
 
 from . import query as q
-from .extract import THRESHOLD
-from .flow import parameters
+from .planner import Cost, THRESHOLD
 from .stmt import block
 
 
@@ -26,9 +25,7 @@ def recut(functions, again, status, taken):
         if labels or q.cognitive(f.body) > THRESHOLD:
             cut = again(f, names)
             before, after = measures([f], status), measures(cut, status)
-            if after < before or (
-                not labels and after.gotos <= before.gotos and after.complexity < before.complexity
-            ):
+            if after.improves(before, labels):
                 names.update(g.decl.name for g in cut)
                 pending.extend(reversed(cut))
                 continue
@@ -37,31 +34,23 @@ def recut(functions, again, status, taken):
 
 
 def measures(functions, status):
-    """What a second cut must lower and keep: its gotos and total cognitive complexity
-    lower, its pieces returning exit codes no more (``<`` says so); its declarations
-    (parameters and locals) are counted too."""
-    gotos = sum(isinstance(n, c_ast.Goto) for f in functions for n in q.walk(f.body))
-    complexity = sum(q.cognitive(f.body) for f in functions)
-    params = sum(len(parameters(f)) for f in functions)
-    decls = params + sum(isinstance(n, c_ast.Decl) for f in functions for n in q.walk(f.body))
-    codes = sum(_returns_status(f, status) for f in functions)
-    return Measures(gotos, complexity, decls, codes)
+    """Include exit-code helpers when comparing labelled functions."""
+    return Measures(Cost.functions(functions), sum(_returns_status(f, status) for f in functions))
 
 
 class Measures(NamedTuple):
-    """A cut's gotos, total cognitive complexity, declarations and exit-code pieces."""
+    """Canonical cost and number of exit-code helpers."""
 
-    gotos: int
-    complexity: int
-    decls: int
+    cost: Cost
     codes: int
 
-    def __lt__(self, other):
-        """Whether this cut is better than ``other``: :func:`measures`."""
+    def improves(self, other, labels):
+        """Recuts must lower total complexity and preserve labelled exit discipline."""
         return (
-            self.gotos < other.gotos
-            and self.complexity < other.complexity
-            and self.codes <= other.codes
+            other.cost.permits(self.cost)
+            and self.cost.total < other.cost.total
+            and self.cost.gotos <= other.cost.gotos
+            and (not labels or (self.cost.gotos < other.cost.gotos and self.codes <= other.codes))
         )
 
 

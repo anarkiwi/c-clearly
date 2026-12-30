@@ -234,3 +234,43 @@ def edits(unit, fd, analysis):
                 else:
                     yield from _else_if(unit, st)
                     yield from _common_exit(unit, st)
+
+
+def terminal(unit, fd):
+    """Expose a final else at function depth by returning from terminal void arms."""
+    if (
+        not q.is_void(fd.decl.type.type)
+        or not plain_body(unit, fd)
+        or not q.outside_macros(unit, fd.body)
+        or _conditional(unit.text[slice(*_span(unit, fd.body))])
+    ):
+        return []
+    return list(_tail_guards(unit, fd.body))
+
+
+def _tail_guards(unit, block):
+    if not isinstance(block, c.Compound) or not block.block_items:
+        return
+    st = block.block_items[-1]
+    if not isinstance(st, c.If):
+        return
+    arms = []
+    while isinstance(st, c.If):
+        yield from _tail_guards(unit, st.iftrue)
+        arms.append(st)
+        st = st.iffalse
+    if not isinstance(st, c.Compound):
+        return
+    yield from _tail_guards(unit, st)
+    changes = []
+    for arm in arms:
+        left, right = _span(unit, arm.iftrue), _span(unit, arm.iffalse)
+        if not left or not right or not isinstance(arm.iftrue, c.Compound):
+            return
+        gap = unit.text[left[1] : right[0]]
+        if not re.fullmatch(rb"\s*else\s*", gap) or unit.text[left[1] - 1 : left[1]] != b"}":
+            return
+        if not arm.iftrue.block_items or not isinstance(arm.iftrue.block_items[-1], q.JUMPS):
+            changes.append((left[1] - 1, left[1] - 1, b" return; "))
+        changes.append((left[1], right[0], b" "))
+    yield from changes

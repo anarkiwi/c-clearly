@@ -48,6 +48,15 @@ Every rewrite of step 3 lowers the cost, so each terminates.
 
 ## Extraction search
 
+`planner.Cost` scores the caller and all pieces together. The primary
+measures are summed excess above 25, number above 25, total cognitive
+complexity and peak. A replacement that creates helpers must preserve or
+improve each. Within one function below the threshold, exposing comma
+expressions or eliminating arithmetic updates can take precedence. Gotos, helper count and argument count distinguish plans
+with additional control or interface costs. Normalized extraction also
+tracks depth and statements. [Source intervals](source-reduction.md#large-source-bodies)
+use a separate search over byte ranges.
+
 Each nested list has an upper bound on its saving, the difference between its cost
 at the current depth and its cost at depth zero. The search tries larger bounds first
 and breaks ties in source preorder. A cut changes the bound of its ancestors. Lists
@@ -166,6 +175,12 @@ ordered), then the loop's own counter. So
 `for (int8_t v2 = 2; v2 >= 0; v2 = v2 - 1)` when neither is passed out.
 
 ### Finishing
+
+`passes.Cleanup` records the statement tree on which each rule settled.
+After control rewrites, it revisits propagation, folding, dead stores
+and trimming in order whenever their inputs change. Folding and dead
+store removal settle internally. A repeated tree ends a cycle. Each
+piece has its own schedule and immutable type context.
 
 Over each piece's control flow graph (`wayward_eagle.c.listflow`: a node per expression
 evaluated, a call to a `noreturn` function ending its path; liveness, available copies,
@@ -326,7 +341,10 @@ reachability):
   conditions on every path to the call (`v == K`, `!v`, through `&&`, an `if` arm, an
   earlier `if` whose other arm leaves) over variables stored once (parameters never, locals
   by their initializer), through such locals' initializers, the same in both data models:
-  - one constant: the parameter goes, each read of it the constant;
+  - parameters fixed across all calls are substituted together. The next
+    round recomputes call facts, so bindings can propagate across helpers.
+    Each replacement removes a parameter or the piece itself.
+
   - up to two (`consts.VALUES`): a piece of one statement (`consts.INLINE`) is put in place
     of each call, the constant passed; any other is copied per value (`PIECE_K`, `K` the
     value), each call calling its value's copy, only where that strictly lowers the total
