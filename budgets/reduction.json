@@ -31,7 +31,7 @@
   "hand:behind_maximum": 0.0,
   "hand:behind_over25": 0.0,
   "hand:behind_total": 0.0,
-  "hand:excess25": 695.0,
+  "hand:excess25": 668.0,
   "hand:gotos": 82.0,
   "hand:helpers": 22.0,
   "hand:lost_comments": 0.0,
@@ -39,7 +39,7 @@
   "hand:model_gap": 14.0,
   "hand:over25": 19.0,
   "hand:tiny_helpers": 0.0,
-  "hand:total": 3034.0,
+  "hand:total": 3007.0,
   "hand:unstable": 0.0
  }
 }

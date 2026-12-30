@@ -60,6 +60,29 @@ The pass leaves directives in place and requires balanced conditional
 regions between the new declaration and test. It skips macro-spelled
 jumps, hidden work after a test and possible entries past initialization.
 
+### Common terminal loops
+
+For C99 and later, `loop_tails` looks for braced `for` loops that end
+separate arms of one conditional chain. It groups loops by AST structure,
+abstracting integer literals and reads of private branch locals with the
+same converted type. Equal input vectors share one temporary. A branch
+records its inputs where its loop began, after evaluating its setup.
+If some arms bypass the loop, a flag guards the shared copy so those arms
+also skip the counter initialization.
+
+The control-flow graph must show a single entry. A captured local must be
+live at loop entry, have a value on every reaching definition and remain
+unchanged throughout the loop. This matters even for zero iterations.
+Escaped or volatile locals, incoming labels, directives within the chain
+and repeated spellings of a macro argument can prevent sharing. Clang
+reparses the batch and the expanded loop must match the planned AST
+with the new identifiers substituted.
+
+The planner charges the shared body at its new depth and includes the
+guard when needed. Small functions can use the result during normalization.
+Functions above the complexity budget wait until region allocation finishes
+so local savings cannot reduce the helper budget available to other callers.
+
 ### Loading and reducing source
 
 For generated C, emit a complete translation unit including declarations.

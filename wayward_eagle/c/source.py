@@ -167,6 +167,28 @@ def _reparse(unit, data):
     return from_dump(unit.path, unit.target, unit.flags, data, run.stdout)
 
 
+def literal_span(unit, node):
+    """Byte range with both endpoints spelled in the main source file."""
+    info = unit.info(node)
+    if info and all(
+        loc and not loc.macro and loc.file == unit.path for loc in (info.begin, info.end)
+    ):
+        return info.begin.offset, info.end.offset + info.end.toklen
+    return None
+
+
+def conditional(text):
+    """A directive, including a digraph or trigraph introducing it."""
+    return b"#" in text or b"%:" in text or b"??=" in text
+
+
+def reserved(unit):
+    """Names that could change meaning if shadowed by an inserted declaration."""
+    taken = unit.types.typedefs.union(s.name for s in unit.symbols.values())
+    taken.update(m.decode() for m in MACRO.findall(unit.text))
+    return taken
+
+
 def indent(text, a):
     """Leading whitespace of the source line containing byte offset a."""
     lead = text[text.rfind(b"\n", 0, a) + 1 : a]

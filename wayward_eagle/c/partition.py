@@ -28,18 +28,19 @@ class Span(NamedTuple):
     items: tuple
 
 
-def _blocks(node, depth=0):
+def blocks(node, depth=0):
+    """Compound statements and their cognitive nesting depths."""
     if isinstance(node, c.Compound):
         yield node, depth
         for st in q.statements(node):
-            yield from _blocks(st, depth)
+            yield from blocks(st, depth)
     elif isinstance(node, c.If):
-        yield from _blocks(node.iftrue, depth + 1)
-        yield from _blocks(node.iffalse, depth + (not isinstance(node.iffalse, c.If)))
+        yield from blocks(node.iftrue, depth + 1)
+        yield from blocks(node.iffalse, depth + (not isinstance(node.iffalse, c.If)))
     elif isinstance(node, q.LOOPS):
-        yield from _blocks(node.stmt, depth + 1)
+        yield from blocks(node.stmt, depth + 1)
     elif isinstance(node, c.Label):
-        yield from _blocks(node.stmt, depth)
+        yield from blocks(node.stmt, depth)
 
 
 def _span(unit, items, depth, original, cost):
@@ -85,7 +86,7 @@ def _ranges(unit, block, depth, *, whole=True):
 
 
 def _spans(unit, fd):
-    for block, depth in _blocks(fd.body):
+    for block, depth in blocks(fd.body):
         yield from _ranges(unit, block, depth)
 
 
@@ -95,11 +96,12 @@ def _case_spans(facts):
     for arm, depth in facts.switch_arms:
         yield from filter(None, _ranges(unit, arm, depth))
         for st in arm.stmts:
-            for block, nested in _blocks(st, depth):
+            for block, nested in blocks(st, depth):
                 yield from filter(None, _ranges(unit, block, nested, whole=block is not st))
 
 
-def _eligible(unit, fd):
+def eligible(unit, fd):
+    """Whether source regions can move within this function."""
     if not plain_body(unit, fd) or fd.decl.attributes:
         return False
     loc = unit.range(fd)[0]
@@ -210,7 +212,7 @@ def _cut(unit, span, targets):
 
 def _tails(unit, fd):
     """A suffix of an else-if chain leaves an else block around the dispatch."""
-    for block, depth in _blocks(fd.body):
+    for block, depth in blocks(fd.body):
         for node in q.statements(block):
             suffixes = []
             while isinstance(node, c.If) and isinstance(node.iffalse, c.If):
@@ -254,7 +256,7 @@ def _discover(facts):
     unit, fd, score = facts.unit, facts.fd, facts.complexity
     if score <= THRESHOLD:
         return None
-    if not _eligible(unit, fd) or not (allowed := macro_regions.eligibility(unit, fd)):
+    if not eligible(unit, fd) or not (allowed := macro_regions.eligibility(unit, fd)):
         passes.record("partition", "safety_rejections")
         return None
     targets = Counter(n.name for n in q.walk(fd.body) if isinstance(n, c.Goto))
@@ -501,8 +503,9 @@ def _review(rows, cleanup, reviewed, trial):
 class Partition:
     """Plan source edits and refresh identities before splitting regions."""
 
-    def __init__(self, manager, taken):
-        self.manager, self.taken = manager, taken
+    def __init__(self, manager):
+        self.manager = manager
+        self.taken = {s.name for s in manager.unit.symbols.values() if s.function is None}
         self.pending = set()
         self.reviewed = set()
 
@@ -515,7 +518,7 @@ class Partition:
         loops = []
         if analysis.complexity > THRESHOLD:
             self.pending.add(fd.decl.name)
-            if _eligible(unit, fd) and (guards := local_edits.terminal(analysis)):
+            if eligible(unit, fd) and (guards := local_edits.terminal(analysis)):
                 return guards
             loops = list(flatten.edits(unit, fd, analysis, self.taken))
         return loops + [
@@ -559,10 +562,10 @@ class Partition:
                 self.pending.remove(row.facts.fd.decl.name)
         return self.manager.refresh(groups)
 
-    def finish(self, groups, cleanup):
+    def finish(self, groups, cleanup, finalize):
         """Reduce each remaining large body until no closed slice improves it."""
         manager = self.manager
-        if not self.pending:
+        if not self.pending and not finalize:
             return passes.run("validate", validated, manager.unit, groups)
         self.taken.update(m.decode() for m in MACRO.findall(manager.unit.text))
         manager.refresh(groups)
@@ -572,5 +575,8 @@ class Partition:
             self.taken.update(s.name for s in unit.symbols.values())
             if not self._round(cleanup):
                 break
+        if finalize:
+            finalize(manager)
+            unit = manager.unit
         helpers = {fd.decl.name for fd in unit.functions} - existing - self.reviewed
         return cleanup(unit, functions=helpers) if helpers else unit.text.decode(errors=BYTES)

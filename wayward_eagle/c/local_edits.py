@@ -8,24 +8,11 @@ from pycparser import c_ast as c
 from . import query as q
 from .flow import without_dead_initializers
 from .model import INTEGERS
-from .source import MACRO, indent, plain_body, splice
+from .source import conditional as _conditional, literal_span as _span
+from .source import indent, plain_body, reserved, splice
 from .stmt import fresh
 from .front import Opaque
 from .spelling import comments
-
-
-def _span(unit, node):
-    info = unit.info(node)
-    if info and all(
-        loc and not loc.macro and loc.file == unit.path for loc in (info.begin, info.end)
-    ):
-        return info.begin.offset, info.end.offset + info.end.toklen
-    return None
-
-
-def _conditional(text):
-    """A directive, including a digraph or trigraph introducing it."""
-    return b"#" in text or b"%:" in text or b"??=" in text
 
 
 def _header(unit, st):
@@ -227,7 +214,8 @@ def _lift(analysis, st):
     return _trim(text, start, stop), end, text[stop:end] + pad + text[start:stop]
 
 
-def _barrier(unit, node):
+def barrier(unit, node):
+    """An unknown operation or a possible nonlocal control transfer."""
     if isinstance(node, c.ID):
         sym = unit.symbol(node)
         return "setjmp" in node.name or (sym and "ReturnsTwiceAttr" in sym.attrs)
@@ -241,7 +229,7 @@ def error_guards(analysis):
         return []
     candidates = []
     for node in q.walk(body):
-        if _barrier(unit, node):
+        if barrier(unit, node):
             return []
         if isinstance(node, c.Compound):
             candidates.extend(st for st in q.statements(node) if isinstance(st, c.If))
@@ -446,9 +434,7 @@ def _terminal_tests(unit, root, guards, targets):
 def _dispatch_entry(analysis, root):
     """The declaration before the chain must execute on every entry."""
     nodes = set(q.walk(root))
-    if any(
-        isinstance(n, (c.Label, c.Case, c.Default)) or _barrier(analysis.unit, n) for n in nodes
-    ):
+    if any(isinstance(n, (c.Label, c.Case, c.Default)) or barrier(analysis.unit, n) for n in nodes):
         return False
     entry = analysis.entry(nodes)
     return entry is not None and analysis.flow.cfg.nodes[entry] is root.cond
@@ -495,8 +481,7 @@ def shared_exits(analysis):
     cfg = analysis.flow.cfg
     # A condition's first successor is the jump target. A join's is fallthrough.
     targets = {cfg.nodes[i] or cfg.origin[i]: cfg.succ[i][0] for i in cfg.order if cfg.succ[i]}
-    taken = unit.types.typedefs.union(s.name for s in unit.symbols.values())
-    taken.update(m.decode() for m in MACRO.findall(unit.text))
+    taken = reserved(unit)
     changes = []
     for root in roots:
         span = _span(unit, root)
