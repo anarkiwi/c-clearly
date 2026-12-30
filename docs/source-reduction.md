@@ -27,6 +27,19 @@ excludes volatile and atomic objects, and kills facts on possible writes.
 Direct tests, negation, comparisons with zero and integer literals that fit
 both integer models can establish facts.
 
+The `boolean_flags` pass shares the validation batch with `error_guards`.
+It recognizes a local integer initialized or assigned zero followed by
+at least two consecutive tests that each set it to one. The replacement
+assigns the logical OR of the predicates in source order. A flag starting
+at one and cleared by the tests gets the negated disjunction. Each removed
+`if` costs at least one point and the outer disjunction adds at most one.
+
+The proof requires the initial value at the first condition and the same
+declaration for every store. Predicates must be independent of the flag
+and safe to skip once a test succeeds. Calls, writes, floating-point
+operations, volatile or atomic reads, macro expansions and intervening
+directives prevent combining the affected tests.
+
 For generated C, emit a complete translation unit including declarations.
 `load_source` takes text or bytes, uses Clang's standard input (`__FILE__`
 is `"<stdin>"`) and accepts the same include paths, flags and target as

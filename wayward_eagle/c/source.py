@@ -167,6 +167,12 @@ def _reparse(unit, data):
     return from_dump(unit.path, unit.target, unit.flags, data, run.stdout)
 
 
+def indent(text, a):
+    """Leading whitespace of the source line containing byte offset a."""
+    lead = text[text.rfind(b"\n", 0, a) + 1 : a]
+    return lead[: len(lead) - len(lead.lstrip())]
+
+
 def splice(text, start, stop, edits):
     """Apply nonoverlapping replacements to a byte range in source order."""
     result = bytearray()
