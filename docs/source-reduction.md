@@ -40,6 +40,28 @@ and safe to skip once a test succeeds. Calls, writes, floating-point
 operations, volatile or atomic reads, macro expansions and intervening
 directives prevent combining the affected tests.
 
+### Shared dispatch exits
+
+In C99 and later, `shared_exits` groups guarded `break`, `continue` and
+named `goto` statements at the ends of mutually exclusive branches. It
+follows only the last statement of each arm through nested blocks and
+conditionals. Loops, switches and intervening work stop that search.
+The control-flow graph must show a single entry at the dispatch test.
+The jumps must agree on their destination and differ from fallthrough.
+
+Each group gets a fresh integer initialized to zero before the chain.
+Each participating arm stores the truth of its original test at the
+original read site. This preserves conditional and volatile reads even
+when a skipped arm leaves the tested object uninitialized. One guard
+after the chain performs the jump. Identical exits that can already
+share a single test directly keep that simpler form.
+
+The pass leaves directives in place and requires balanced conditional
+regions between the new declaration and test. It skips macro-spelled
+jumps, hidden work after a test and possible entries past initialization.
+
+### Loading and reducing source
+
 For generated C, emit a complete translation unit including declarations.
 `load_source` takes text or bytes, uses Clang's standard input (`__FILE__`
 is `"<stdin>"`) and accepts the same include paths, flags and target as

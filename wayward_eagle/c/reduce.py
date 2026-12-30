@@ -918,7 +918,7 @@ def _transform(unit, status, carries, recut):
 def _guarded_unit(unit, functions):
     """Establish new reads before declaration liveness or source partitioning."""
     manager = passes.Manager(unit)
-    rules = [local_edits.boolean_flags]
+    rules = [local_edits.boolean_flags, local_edits.shared_exits]
     if b"goto" in unit.text:
         rules.append(local_edits.error_guards)
     groups = [
