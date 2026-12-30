@@ -1,13 +1,15 @@
 """Byte edits for independent control regions that retain lexical scopes."""
 
 import re
+from collections import defaultdict
 
 from pycparser import c_ast as c
 
 from . import query as q
 from .flow import without_dead_initializers
 from .model import INTEGERS
-from .source import indent, plain_body
+from .source import MACRO, indent, plain_body, splice
+from .stmt import fresh
 from .front import Opaque
 from .spelling import comments
 
@@ -225,6 +227,13 @@ def _lift(analysis, st):
     return _trim(text, start, stop), end, text[stop:end] + pad + text[start:stop]
 
 
+def _barrier(unit, node):
+    if isinstance(node, c.ID):
+        sym = unit.symbol(node)
+        return "setjmp" in node.name or (sym and "ReturnsTwiceAttr" in sym.attrs)
+    return isinstance(node, (Opaque, c.AttributedStatement))
+
+
 def error_guards(analysis):
     """Move a local status check only if the bypass edge proves success."""
     unit, body = analysis.unit, analysis.fd.body
@@ -232,12 +241,8 @@ def error_guards(analysis):
         return []
     candidates = []
     for node in q.walk(body):
-        if isinstance(node, (Opaque, c.AttributedStatement)):
+        if _barrier(unit, node):
             return []
-        if isinstance(node, c.ID):
-            sym = unit.symbol(node)
-            if "setjmp" in node.name or (sym and "ReturnsTwiceAttr" in sym.attrs):
-                return []
         if isinstance(node, c.Compound):
             candidates.extend(st for st in q.statements(node) if isinstance(st, c.If))
     return [edit for st in candidates if (edit := _lift(analysis, st))]
@@ -360,6 +365,152 @@ def boolean_flags(analysis):
             store = _flag_store(analysis.unit, items[i])
             if store and store[0] and (edit := _flag_run(analysis, items, i, *store)):
                 changes.append(edit)
+    return changes
+
+
+def _jump_test(unit, guard):
+    """A literal guarded exit, preserving the exact parenthesized test."""
+    if not isinstance(guard, c.If) or guard.iffalse:
+        return None
+    jump = guard.iftrue
+    if not isinstance(jump, (c.Break, c.Continue, c.Goto)):
+        return None
+    test = _header(unit, guard)
+    if not test or not q.outside_macros(unit, jump):
+        return None
+    start, end = _span(unit, guard)
+    target = unit.text[_span(unit, jump)[0] : end]
+    if not re.fullmatch(rb"break|continue|goto\s+\w+", target) or not _SEMI.match(unit.text, end):
+        return None
+    return b" ".join(target.split()), (start, end, test)
+
+
+_DIRECTIVE = re.compile(rb"^[ \t]*#[ \t]*(\w+).*", re.M)
+
+
+def _uncomment(text):
+    return splice(text, 0, len(text), ((m.start(), m.end(), b" ") for m in comments(text)))
+
+
+def _balanced(text):
+    """Require the same preprocessing context at the declaration and shared jump."""
+    if not _conditional(text):
+        return True
+    if b"%:" in text or b"??=" in text or b"\\" in text:
+        return False
+    depth = 0
+    for kind in _DIRECTIVE.findall(_uncomment(text)):
+        if kind in (b"if", b"ifdef", b"ifndef"):
+            depth += 1
+        elif kind == b"endif" and depth:
+            depth -= 1
+        else:
+            return False
+    return not depth
+
+
+def _last_branch(unit, arm):
+    """An inactive suffix can hide work after an apparently terminal branch."""
+    while isinstance(arm, c.Compound) and arm.block_items:
+        last = arm.block_items[-1]
+        if not isinstance(last, (c.If, c.Compound)):
+            return None
+        inner, outer = _span(unit, last), _span(unit, arm)
+        if not inner or not outer:
+            return None
+        gap = unit.text[inner[1] : outer[1] - 1]
+        if _conditional(gap) and _DIRECTIVE.sub(b"", _uncomment(gap)).strip(b" ;\t\r\n"):
+            return None
+        arm = last
+    return arm if isinstance(arm, c.If) else None
+
+
+def _terminal_tests(unit, root, guards, targets):
+    """Follow only trailing branches, never crossing a loop, switch or later statement."""
+    groups = defaultdict(list)
+    todo = [root]
+    while todo:
+        branch = todo.pop()
+        if branch in guards:
+            jump, edit = guards[branch]
+            dest = targets.get(branch.cond)
+            if dest is not None and dest != targets.get(root):
+                groups[jump, dest].append((branch, edit))
+            continue
+        for arm in (branch.iftrue, branch.iffalse):
+            if child := _last_branch(unit, arm):
+                todo.append(child)
+    return {jump: tests for jump, tests in groups.items() if len(tests) > 1}
+
+
+def _dispatch_entry(analysis, root):
+    """The declaration before the chain must execute on every entry."""
+    nodes = set(q.walk(root))
+    if any(
+        isinstance(n, (c.Label, c.Case, c.Default)) or _barrier(analysis.unit, n) for n in nodes
+    ):
+        return False
+    entry = analysis.entry(nodes)
+    return entry is not None and analysis.flow.cfg.nodes[entry] is root.cond
+
+
+def _share(span, pad, groups, taken, guards):
+    before, after, changes = [], [], []
+    for (jump, _), tests in groups.items():
+        name = fresh("should_" + jump.decode().replace(" ", "_"), taken)
+        taken.add(name)
+        flag = name.encode()
+        before.append(b"int " + flag + b" = 0;" + pad)
+        after.append(pad + b"if (" + flag + b") " + jump + b";")
+        for branch, edit in tests:
+            del guards[branch]
+            changes.append((*edit[:2], flag + b" = !!" + edit[2]))
+    return [(span[0], span[0], b"".join(before)), *changes, (span[1], span[1], b"".join(after))]
+
+
+def _dispatches(unit, fd):
+    """Collect dispatch roots and candidate exits together before building the CFG."""
+    roots, guards = [], {}
+    if not unit.c99 or not plain_body(unit, fd):
+        return roots, guards
+    bounds = _span(unit, fd.body)
+    if all(unit.text.count(word, *bounds) < 2 for word in (b"break", b"continue", b"goto")):
+        return roots, guards
+    for block in _blocks(fd.body):
+        items = block.block_items
+        if not items:
+            continue
+        if test := _jump_test(unit, items[-1]):
+            guards[items[-1]] = test
+        roots.extend(st for st in items if isinstance(st, c.If) and st.iffalse)
+    return roots, guards
+
+
+def shared_exits(analysis):
+    """Factor mutually exclusive terminal jumps into a single post-dispatch test."""
+    unit = analysis.unit
+    roots, guards = _dispatches(unit, analysis.fd)
+    if not roots or len(guards) < 2:
+        return []
+    cfg = analysis.flow.cfg
+    # A condition's first successor is the jump target. A join's is fallthrough.
+    targets = {cfg.nodes[i] or cfg.origin[i]: cfg.succ[i][0] for i in cfg.order if cfg.succ[i]}
+    taken = unit.types.typedefs.union(s.name for s in unit.symbols.values())
+    taken.update(m.decode() for m in MACRO.findall(unit.text))
+    changes = []
+    for root in roots:
+        span = _span(unit, root)
+        if not span or unit.text[span[1] - 1 : span[1]] != b"}":
+            continue
+        groups = _terminal_tests(unit, root, guards, targets)
+        if (
+            groups
+            and _balanced(unit.text[slice(*span)])
+            and not any(_common_exit(unit, root))
+            and _dispatch_entry(analysis, root)
+        ):
+            pad = b"\n" + indent(unit.text, span[0])
+            changes.extend(_share(span, pad, groups, taken, guards))
     return changes
 
 
