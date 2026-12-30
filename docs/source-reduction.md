@@ -2,13 +2,14 @@
 
 ## Architecture and API
 
-At ae29c31 the front end imported Clang's JSON into pycparser nodes with a
-side table keyed by node identity. The census had a declaration-based CFG
-and bit-vector solver. The reducer normalized declarations into assignments,
-then used its own statement lists, liveness graph and incremental greedy
-extractor. This distinction matters because normalized nodes lack Clang
-identities. The new analyses run before normalization and share one lazy
-`flow.Analysis` per original function.
+Clang's JSON importer records source locations and symbols by node identity.
+`passes.Manager` shares a lazy `flow.Analysis` for each original function,
+including the control flow graph, references, liveness and cognitive score.
+A pass that finds no edits stays settled for that tree. Clang validates
+batches of edits and isolates rejected groups by bisection. A successful
+reparse replaces all node identities and invalidates the entire cache.
+Rejected batches leave facts intact. Normalized statement lists have their
+own graph and cleanup schedule.
 
 For generated C, emit a complete translation unit including declarations.
 `load_source` takes text or bytes, uses Clang's standard input (`__FILE__`
@@ -103,12 +104,29 @@ cut. Outgoing jumps, breaks, continues and returns use a status checked
 in the caller, with a typed result for non-void returns. Pointers to
 captured objects preserve aliases, array dimensions and access order.
 
-The selector prefers cuts that eliminate the most excess, then lower
-combined cost and fewer captures. It takes disjoint intervals in each
-round, charging every exit test at the caller's nesting depth. Clang
-validates the edits and refreshes source ranges and symbol bindings
-before the next round. Bodies with macro expansions, local type
-definitions or opaque syntax are excluded from this extraction.
+For a terminal chain of braced branches in a void function, early returns
+can expose the final arm at function depth. For extraction, a greedy scan
+sets the helper budget. A partial plan can be dropped when even the
+largest cut repeated for every remaining slot cannot match the greedy
+plan's reduction in excess. The planner sorts intervals by end position and
+finds the last compatible predecessor by binary search. Each layer adds
+one helper. At each endpoint it keeps alternatives trading caller relief
+against total savings, peak helper score and captures. Only two layers
+are needed. The number of surviving alternatives depends on the input.
+
+The planner ranks predicted excess above 25, count above 25, total
+complexity and peak in that order, then changes in gotos, helper count
+and capture count.
+It charges each distinct exit test at caller depth and removes the
+cost of outgoing gotos converted into returns. An uninitialized
+integer local can move into a helper when every reference is inside,
+its address cannot escape and its value is dead at entry.
+
+In a body with macros or directives, extraction requires a single
+literal interval that brings the caller to 25 or below. An expansion in
+the interval or a preceding preprocessing boundary disqualifies it.
+Local type definitions and opaque syntax remain barriers. Clang checks
+the selected edits before discovery resumes on the remaining callers.
 
 ## Paired evaluation
 

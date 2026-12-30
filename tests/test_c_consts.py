@@ -145,3 +145,21 @@ def test_constant_conditions(cc, body, want):
     condition is the arm it takes."""
     got = consts.simplified(cc.fn(body))
     assert cc.text(got.body.block_items) == cc.text(cc.fn(want).body.block_items)
+
+
+def test_many_constants(cc):
+    """A fixed call binds every immutable formal, including those in a callee."""
+    args = [f"a{i}" for i in range(16)]
+    src = (
+        "static void h(int x){w(x);}"
+        "static void intermediate("
+        + ", ".join("int " + a for a in args)
+        + "){h("
+        + "+".join(args)
+        + ");} void f(void){intermediate("
+        + ",".join(map(str, range(16)))
+        + ");}"
+    )
+    funcs, text = pieces(cc, src)
+    assert not any(parameters(f) for f in funcs[:-1])
+    assert "w(0x78)" in text
