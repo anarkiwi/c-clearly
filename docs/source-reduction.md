@@ -106,7 +106,7 @@ captured objects preserve aliases, array dimensions and access order.
 
 For a terminal chain of braced branches in a void function, early returns
 can expose the final arm at function depth. For extraction, a greedy scan
-sets the helper budget. A partial plan can be dropped when even the
+sets the independent helper budget for each literal body. A partial plan can be dropped when even the
 largest cut repeated for every remaining slot cannot match the greedy
 plan's reduction in excess. The planner sorts intervals by end position and
 finds the last compatible predecessor by binary search. Each layer adds
@@ -122,11 +122,37 @@ cost of outgoing gotos converted into returns. An uninitialized
 integer local can move into a helper when every reference is inside,
 its address cannot escape and its value is dead at entry.
 
-In a body with macros or directives, extraction requires a single
-literal interval that brings the caller to 25 or below. An expansion in
-the interval or a preceding preprocessing boundary disqualifies it.
-Local type definitions and opaque syntax remain barriers. Clang checks
-the selected edits before discovery resumes on the remaining callers.
+### Translation-unit allocation
+
+A single literal interval that brings a caller with macros or directives
+to 25 or below earns one helper in its independent plan. An expansion
+inside an interval or a preceding preprocessing boundary disqualifies
+that interval. Local type definitions and opaque syntax remain barriers.
+
+After local edits settle, the allocator considers the remaining selected
+callers together. The independent plans establish the combined helper
+budget. A caller brought to 25 or below must stay there. One alternative
+is to extract an entire suffix of an `else if` chain, paying for the
+remaining `else` and any dispatch tests. This can replace several cuts
+in separate branches. Another caller can use the released capacity for
+a partial reduction, including a literal interval in a macro-using body.
+
+The allocator solves a multiple-choice knapsack problem. For each suffix
+of the caller list and each remaining helper count it computes optimistic
+bounds on every cost measure. A forward pass drops combinations that
+cannot meet the bounds and retains nondominated prefixes for each pair
+of helper count and count above 25. The number of surviving prefixes
+depends on the tradeoffs in the input. Ties on the four primary measures
+keep the independent plans.
+
+Clang validates a changed allocation as one batch. The reducer cleans
+the generated helpers and scores the resulting callers and helpers
+together. Acceptance requires a strict primary improvement, no regression
+on any primary measure, no extra gotos or helpers, and helper scores
+between 3 and 25. A partial cut that would unlock an extra independently
+funded cut on the next round also fails review. If validation or review
+fails, the reducer retries the independent plans with the original names
+and source identities.
 
 ## Paired evaluation
 

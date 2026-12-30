@@ -117,10 +117,12 @@ class Manager:
             record(name, "edits", len(edits))
         return edits
 
-    def refresh(self, groups):
+    def refresh(self, groups, review=None):
         """Validate disjoint edits as a batch and invalidate facts only on success."""
         changed = run("validate", validated, self.unit, groups, refresh=True)
-        if changed is self.unit:
+        if review and changed is not self.unit:
+            changed = review(changed)
+        if changed is None or changed is self.unit:
             return False
         record("analysis", "invalidated", len(self._facts))
         self._facts.clear()
