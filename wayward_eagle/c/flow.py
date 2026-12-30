@@ -13,7 +13,7 @@ from typing import NamedTuple
 from pycparser import c_ast
 
 from . import query as q
-from .front import Opaque
+from .front import LABELS, Opaque
 from . import ints
 
 #: Declarations of variables a function owns, when automatic and never addressed.
@@ -902,9 +902,26 @@ class Analysis:
         return entry[0] if len(entry) == 1 else None
 
     @functools.cached_property
+    def _structure(self):
+        score, arms = 0, []
+        for part in q.cognitive_parts(self.fd.body):
+            score += part.cost
+            if isinstance(part.node, c_ast.Switch):
+                depth = len(part.ancestors) + 1
+                arms.extend(
+                    (arm, depth) for arm in q.statements(part.node.stmt) if isinstance(arm, LABELS)
+                )
+        return score, tuple(arms)
+
+    @property
     def complexity(self):
         """Cognitive cost of this original body, before any source edits."""
-        return q.cognitive(self.fd.body)
+        return self._structure[0]
+
+    @property
+    def switch_arms(self):
+        """Direct labels and their statement depth, including nested switches."""
+        return self._structure[1]
 
     @functools.cached_property
     def flow(self):

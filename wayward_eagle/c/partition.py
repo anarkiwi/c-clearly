@@ -10,7 +10,7 @@ from pycparser import c_ast as c
 from . import flatten, local_edits, macro_regions, passes, planner, regions, query as q
 from .flow import Analysis
 from .planner import Cost, THRESHOLD
-from .front import Opaque, named
+from .front import LABELS, Opaque, named
 from .model import INTEGERS
 from .printer import text as spelling
 from .source import BYTES, MACRO, plain_body, splice, validated
@@ -57,11 +57,17 @@ def _span(unit, items, depth, original, cost):
     return Span(start.offset, stop, depth, original, cost, tuple(items))
 
 
-def _ranges(unit, block, depth):
-    items = q.statements(block)
+def _ranges(unit, block, depth, *, whole=True):
+    items = block.stmts if isinstance(block, LABELS) else q.statements(block)
     scores = [q.cognitive(n) for n in items]
     nested = [q.cognitive(n, depth) for n in items] if depth else scores
-    if depth and 3 <= sum(scores) <= THRESHOLD and any(isinstance(s, c.Decl) for s in items):
+    if (
+        whole
+        and isinstance(block, c.Compound)
+        and depth
+        and 3 <= sum(scores) <= THRESHOLD
+        and any(isinstance(s, c.Decl) for s in items)
+    ):
         yield _span(unit, [block], depth, sum(nested), sum(scores))
     for i, score in enumerate(scores):
         if not score or isinstance(items[i], c.Decl):
@@ -81,6 +87,16 @@ def _ranges(unit, block, depth):
 def _spans(unit, fd):
     for block, depth in _blocks(fd.body):
         yield from _ranges(unit, block, depth)
+
+
+def _case_spans(facts):
+    """Keep switch labels in the caller and charge each arm at switch depth."""
+    unit = facts.unit
+    for arm, depth in facts.switch_arms:
+        yield from filter(None, _ranges(unit, arm, depth))
+        for st in arm.stmts:
+            for block, nested in _blocks(st, depth):
+                yield from filter(None, _ranges(unit, block, nested, whole=block is not st))
 
 
 def _eligible(unit, fd):
@@ -159,9 +175,11 @@ def _exits(body, nodes, targets):
             exits.setdefault("return", []).append(n)
         elif isinstance(n, c.Goto) and n.name not in labels:
             exits.setdefault("goto " + n.name, []).append(n)
+    if any(isinstance(n, LABELS) for n in nodes) and any(
+        isinstance(n, LABELS) for n in q.walk(body, (c.Switch,))
+    ):
+        return None
     for n in q.walk(body, (*q.LOOPS, c.Switch)):
-        if isinstance(n, (c.Case, c.Default)):
-            return None
         if isinstance(n, c.Break):
             exits.setdefault("break", []).append(n)
     for n in q.walk(body, q.LOOPS):
@@ -213,6 +231,7 @@ class Choices(NamedTuple):
     facts: Analysis
     baseline: planner.Plan
     candidates: list
+    case_count: int
 
     def group(self, slots):
         """Reserve at least one slot for every other required closure."""
@@ -257,15 +276,18 @@ def _discover(facts):
         if base.cost(score).excess:
             base = planner.Plan()
     candidates.extend(cuts(_tails(unit, fd)))
+    cases = list(cuts(_case_spans(facts)))
+    passes.record("partition", "case_candidates", len(cases))
+    candidates.extend(cases)
     passes.record("partition", "candidates", len(candidates))
-    return Choices(facts, base, candidates) if candidates else None
+    return Choices(facts, base, candidates, len(cases)) if candidates else None
 
 
 def _plans(rows):
     slots = sum(
         len(r.baseline.cuts) - int(not r.baseline.cost(r.facts.complexity).over) for r in rows
     )
-    if slots <= 0 or len(rows) < 2:
+    if (slots <= 0 or len(rows) < 2) and not any(r.case_count and r.baseline.cuts for r in rows):
         return tuple(r.baseline for r in rows)
     return planner.allocate([r.group(slots) for r in rows])
 
@@ -493,7 +515,7 @@ class Partition:
         loops = []
         if analysis.complexity > THRESHOLD:
             self.pending.add(fd.decl.name)
-            if _eligible(unit, fd) and (guards := local_edits.terminal(unit, fd)):
+            if _eligible(unit, fd) and (guards := local_edits.terminal(analysis)):
                 return guards
             loops = list(flatten.edits(unit, fd, analysis, self.taken))
         return loops + [

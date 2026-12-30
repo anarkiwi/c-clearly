@@ -236,32 +236,81 @@ def edits(unit, fd, analysis):
                     yield from _common_exit(unit, st)
 
 
-def terminal(unit, fd):
-    """Expose a final else at function depth by returning from terminal void arms."""
+def terminal(analysis):
+    """Flatten branches that flow directly to a void return or a switch break."""
+    unit, fd = analysis.unit, analysis.fd
     if (
-        not q.is_void(fd.decl.type.type)
-        or not plain_body(unit, fd)
+        not plain_body(unit, fd)
         or not q.outside_macros(unit, fd.body)
         or _conditional(unit.text[slice(*_span(unit, fd.body))])
     ):
         return []
-    return list(_tail_guards(unit, fd.body))
+    changes = []
+    if q.is_void(fd.decl.type.type):
+        changes.extend(_tail_guards(unit, fd.body.block_items, b" return; "))
+    for arm, _ in analysis.switch_arms:
+        items = _tail_items(arm.stmts)
+        if items and isinstance(items[-1], c.Break):
+            changes.extend(_case_guards(unit, _tail_items(items[:-1])))
+    return changes
 
 
-def _tail_guards(unit, block):
-    if not isinstance(block, c.Compound) or not block.block_items:
+def _tail_items(items):
+    while items and isinstance(items[-1], c.Compound):
+        items = items[-1].block_items
+    return items
+
+
+def _nesting_cost(block):
+    return q.cognitive(block, 1) - q.cognitive(block)
+
+
+def _invert_case(unit, st):
+    """Place the less nested branch first without overlapping nested switch edits."""
+    if not isinstance(st.iftrue, c.Compound) or not isinstance(st.iffalse, c.Compound):
+        return None
+    if st.iffalse.block_items and isinstance(st.iffalse.block_items[-1], q.JUMPS):
+        return None
+    if _nesting_cost(st.iftrue) <= _nesting_cost(st.iffalse):
+        return None
+    cond = _header(unit, st)
+    if not cond or any(isinstance(n, c.Switch) for n in q.walk(st)):
+        return None
+    start, end = _span(unit, st)
+    first, stop = _span(unit, st.iftrue)
+    second, close = _span(unit, st.iffalse)
+    data = unit.text
+    gap = data[stop:second]
+    if not re.fullmatch(rb"\s*else\s*", gap) or data[close - 1 : close] != b"}":
+        return None
+    guard = b"if (!" + cond + b") " + data[second : close - 1] + b" break; } "
+    return start, end, guard + data[first:stop]
+
+
+def _case_guards(unit, items):
+    if not items or not isinstance(items[-1], c.If):
         return
-    st = block.block_items[-1]
+    if edit := _invert_case(unit, items[-1]):
+        yield edit
+    else:
+        yield from _tail_guards(unit, items, b" break; ")
+
+
+def _tail_guards(unit, items, jump):
+    if not items:
+        return
+    st = items[-1]
     if not isinstance(st, c.If):
         return
     arms = []
     while isinstance(st, c.If):
-        yield from _tail_guards(unit, st.iftrue)
+        if isinstance(st.iftrue, c.Compound):
+            yield from _tail_guards(unit, st.iftrue.block_items, jump)
         arms.append(st)
         st = st.iffalse
     if not isinstance(st, c.Compound):
         return
-    yield from _tail_guards(unit, st)
+    yield from _tail_guards(unit, st.block_items, jump)
     changes = []
     for arm in arms:
         left, right = _span(unit, arm.iftrue), _span(unit, arm.iffalse)
@@ -271,6 +320,6 @@ def _tail_guards(unit, block):
         if not re.fullmatch(rb"\s*else\s*", gap) or unit.text[left[1] - 1 : left[1]] != b"}":
             return
         if not arm.iftrue.block_items or not isinstance(arm.iftrue.block_items[-1], q.JUMPS):
-            changes.append((left[1] - 1, left[1] - 1, b" return; "))
+            changes.append((left[1] - 1, left[1] - 1, jump))
         changes.append((left[1], right[0], b" "))
     yield from changes
