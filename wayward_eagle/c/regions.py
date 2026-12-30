@@ -10,7 +10,7 @@ from .fixedguard import edits as fixed
 from .flow import Analysis, solve
 from .front import Opaque
 from .model import INTEGERS
-from .source import splice
+from .source import indent, splice
 from .stmt import fresh
 
 
@@ -192,17 +192,12 @@ def _select(candidates):
     return reversed(best)
 
 
-def _indent(text, a):
-    lead = text[text.rfind(b"\n", 0, a) + 1 : a]
-    return lead[: len(lead) - len(lead.lstrip())]
-
-
 def _render(text, region, name, inside):
     a, b, capture = region.start, region.stop, region.capture
     exits = region.exits
     params = ", ".join(f"{s.type.qual} {s.name}" for s in capture.args) or "void"
     call = f"{name}({', '.join(s.name for s in capture.args)})"
-    pad = _indent(text, a)
+    pad = indent(text, a)
     inside.extend((x, x + 6, b"return 1") for x in exits)
     body = splice(text, a + 1, b - 1, inside).replace(b"\n" + pad, b"\n")
     declarations = b"".join(b"\n  " + text[l:r].strip() for l, r in capture.temps)

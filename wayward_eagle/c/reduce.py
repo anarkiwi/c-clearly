@@ -918,19 +918,18 @@ def _transform(unit, status, carries, recut):
 def _guarded_unit(unit, functions):
     """Establish new reads before declaration liveness or source partitioning."""
     manager = passes.Manager(unit)
+    rules = [local_edits.boolean_flags]
     if b"goto" in unit.text:
-        groups = [
-            edits
-            for fd in unit.functions
-            if functions is None or fd.decl.name in functions
-            if (
-                edits := manager.discover(
-                    "error_guards", local_edits.error_guards, manager.analysis(fd)
-                )
-            )
-        ]
-        if groups:
-            manager.refresh(groups)
+        rules.append(local_edits.error_guards)
+    groups = [
+        edits
+        for fd in unit.functions
+        if functions is None or fd.decl.name in functions
+        for rule in rules
+        if (edits := manager.discover(rule.__name__, rule, manager.analysis(fd)))
+    ]
+    if groups:
+        manager.refresh(groups)
     return manager
 
 

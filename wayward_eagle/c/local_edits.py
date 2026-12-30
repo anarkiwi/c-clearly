@@ -6,7 +6,8 @@ from pycparser import c_ast as c
 
 from . import query as q
 from .flow import without_dead_initializers
-from .source import plain_body
+from .model import INTEGERS
+from .source import indent, plain_body
 from .front import Opaque
 from .spelling import comments
 
@@ -242,6 +243,126 @@ def error_guards(analysis):
     return [edit for st in candidates if (edit := _lift(analysis, st))]
 
 
+def _flag_store(unit, st):
+    """Return the destination and exact Boolean literal of a simple store."""
+    if isinstance(st, c.Decl):
+        dest, value = st, st.init
+    elif isinstance(st, c.Assignment) and st.op == "=" and isinstance(st.lvalue, c.ID):
+        dest, value = st.lvalue, st.rvalue
+    else:
+        return None
+    if (
+        isinstance(value, c.Constant)
+        and value.type == "int"
+        and unit.info(value).value in ("0", "1")
+        and _span(unit, value)
+        and q.outside_macros(unit, st)
+    ):
+        return unit.symbol(dest), value
+    return None
+
+
+def _ordinary(canon):
+    """Integer predicates can read fields through ordinary aggregates and pointers."""
+    if "volatile" in canon.split() or "_Atomic" in canon:
+        return False
+    name = canon.removeprefix("const ")
+    return (
+        name.startswith(("struct ", "union ", "enum "))
+        or name.endswith("*")
+        or name in INTEGERS
+        or name == "_Bool"
+    )
+
+
+def _independent(unit, cond, flag):
+    """Exclude observable operations and reads of the flag being initialized."""
+    for node in q.walk(cond):
+        if not (
+            isinstance(node, (c.ID, c.Constant, c.StructRef, c.BinaryOp))
+            or isinstance(node, c.UnaryOp)
+            and node.op in ("!", "~", "+", "-")
+        ):
+            return False
+        info = unit.info(node)
+        if info and (info.ref == flag.id or not _ordinary(info.type.canon)):
+            return False
+    return True
+
+
+_SEMI = re.compile(rb"\s*;")
+
+
+def _flag_term(unit, st, flag, initial):
+    if not isinstance(st, c.If) or st.iffalse:
+        return None
+    arm = q.statements(st.iftrue)
+    store = len(arm) == 1 and _flag_store(unit, arm[0])
+    if not store or store[0] is not flag or unit.info(store[1]).value == initial:
+        return None
+    header = _header(unit, st)
+    if not header or not _independent(unit, st.cond, flag):
+        return None
+    start, end = _span(unit, st)
+    if not isinstance(st.iftrue, c.Compound):
+        semi = _SEMI.match(unit.text, end)
+        if not semi:
+            return None
+        end = semi.end()
+    body = unit.text[_span(unit, st.iftrue)[0] : end]
+    pad = b"\n" + indent(unit.text, start)
+    notes = b"".join(m[0] + pad for m in comments(body))
+    return start, end, notes + header
+
+
+def _flag_run(analysis, items, i, flag, value):
+    unit = analysis.unit
+    initial = unit.info(value).value
+    start, end = _span(unit, value)
+    semi = _SEMI.match(unit.text, end)
+    if not semi:
+        return None
+    end = semi.end()
+    terms = []
+    for j in range(i + 1, len(items)):
+        term = _flag_term(unit, items[j], flag, initial)
+        if not term:
+            break
+        terms.append(unit.text[end : term[0]] + term[2])
+        end = term[1]
+    # Each if costs at least one point. The entire disjunction adds at most one.
+    if len(terms) < 2 or _conditional(unit.text[start:end]) or b"\\" in unit.text[start:end]:
+        return None
+    cond = items[i + 1].cond
+    if cond not in analysis.truth.vertices or analysis.truth.at(cond, flag) is not (initial == "1"):
+        return None
+    result = b" ||".join(terms).lstrip()
+    if initial == "1":
+        result = b"!(" + result + b")"
+    return start, end, result + b";"
+
+
+def _blocks(body):
+    skip = (*q.TYPES, c.BinaryOp, c.FuncCall, c.Decl, c.Assignment, Opaque)
+    return (node for node in q.walk(body, skip) if isinstance(node, c.Compound))
+
+
+def boolean_flags(analysis):
+    """Replace a seed and consecutive identical conditional stores with one predicate."""
+    if not plain_body(analysis.unit, analysis.fd):
+        return []
+    changes = []
+    for block in _blocks(analysis.fd.body):
+        items = q.statements(block)
+        for i in range(len(items) - 2):
+            if not isinstance(items[i + 1], c.If) or not isinstance(items[i + 2], c.If):
+                continue
+            store = _flag_store(analysis.unit, items[i])
+            if store and store[0] and (edit := _flag_run(analysis, items, i, *store)):
+                changes.append(edit)
+    return changes
+
+
 def _initializers(unit, fd, analysis):
     """Erase only a literal or parameter initializer with no reaching use."""
     if _conditional(unit.text[slice(*_span(unit, fd.body))]):
@@ -265,9 +386,7 @@ def edits(unit, fd, analysis):
         return
     yield from _initializers(unit, fd, analysis)
     merged = set()
-    for parent in q.walk(fd.body, (*q.TYPES, c.BinaryOp, c.FuncCall, c.Decl, c.Assignment, Opaque)):
-        if not isinstance(parent, c.Compound):
-            continue
+    for parent in _blocks(fd.body):
         for st in q.statements(parent):
             if not isinstance(st, c.If) or st in merged:
                 continue
