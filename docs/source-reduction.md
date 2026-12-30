@@ -122,6 +122,28 @@ cost of outgoing gotos converted into returns. An uninitialized
 integer local can move into a helper when every reference is inside,
 its address cannot escape and its value is dead at entry.
 
+### Switch arms
+
+The source analysis records each direct `case` and `default` at the
+nesting depth of its statements. A region can cover consecutive statements
+under one label or a block inside them. Shared labels and fallthrough
+remain in the caller. A case label inside a loop can introduce an extra
+entry, so a cut containing that label must also contain its switch.
+A `break` targeting the caller's switch or a `continue` targeting an
+outer loop uses caller dispatch. A jump targeting a construct wholly
+inside the cut stays in the helper.
+
+Within a literal arm ending in `break`, a braced conditional can break
+early and leave its final branch at arm depth. For a two-way conditional
+the reducer can invert the test to lift the branch with the larger
+nesting cost. It evaluates the condition once and keeps both lexical
+scopes. Fallthrough alone cannot justify an early break.
+
+Arm regions compete within the existing helper budget. Even a single
+caller can spend its allocation on a region inside a switch instead of
+extracting the entire switch. A function with no available helper can
+still benefit from early breaks.
+
 ### Translation-unit allocation
 
 A single literal interval that brings a caller with macros or directives
@@ -170,7 +192,10 @@ below three complexity points. `stable` checks byte equality on a second pass.
 Run `tools/hand_check.sh` with curl, tar, sha256sum, GCC, zlib development headers and an installed
 CLI. It caches pinned sources in `out/hand`, checks the cJSON test output
 and inih baseline, compares encoded PNG and compressed bytes, and verifies
-the zlib round trip. The script downloads and runs upstream examples.
+the zlib round trip. The scanline driver compares filtered bytes for
+all five PNG filter types with and without a previous row. It checks
+reconstruction into separate buffers and in place for each supported
+byte width. The script downloads and runs upstream examples.
 Run it in an isolated development environment.
 
 The historical table below includes header diagnostics in the totals.
