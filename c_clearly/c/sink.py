@@ -1,6 +1,6 @@
 """Forward gotos as structure: the statements a ``goto`` jumps past, put on each path that
 falls through to its label, so the ``goto`` leaves and the label goes (docs/rewrites.md,
-*Sunk tails*), over the statement lists of :mod:`wayward_eagle.c.stmt`."""
+*Sunk tails*), over the statement lists of :mod:`c_clearly.c.stmt`."""
 
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ def sunk(items, depth=0, gotos=None):
     """``items`` (nested lists first) with each label whose every ``goto`` lies in the
     statements before it in its own list gone, the statements between the first of them and
     the label put on each path falling to it (:func:`_sunk`) where no statement of code goes
-    on two (:func:`_placed`) and the cost (:func:`~wayward_eagle.c.stmt.cost`) does not rise."""
+    on two (:func:`_placed`) and the cost (:func:`~c_clearly.c.stmt.cost`) does not rise."""
     gotos = jumps(items) if gotos is None else gotos
     items = mapped(items, lambda sub: sunk(sub, depth + 1, gotos))
     k = 0

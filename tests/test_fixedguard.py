@@ -2,7 +2,7 @@
 
 import pytest
 
-from wayward_eagle.c import fixedguard
+from c_clearly.c import fixedguard
 
 
 def rewritten(unit):

@@ -5,10 +5,10 @@ import pytest
 from pycparser import c_ast
 
 from conftest import HEAD, LOCAL, behaves, deep, own
-from wayward_eagle.c import listflow as flow, front, outline, printer as render, stmt
-from wayward_eagle.c import query as q
-from wayward_eagle.c import extract as ex
-from wayward_eagle.c import reduce as r
+from c_clearly.c import listflow as flow, front, outline, printer as render, stmt
+from c_clearly.c import query as q
+from c_clearly.c import extract as ex
+from c_clearly.c import reduce as r
 
 
 def test_a_label_no_local_crosses_cuts_the_body(cc):
@@ -453,7 +453,7 @@ def test_an_else_after_a_jump_follows_its_if(cc):
 
 def test_an_else_after_a_call_that_never_returns_follows_its_if(cc, tmp_path):
     """A then arm ending in a call ``stops`` holds ends like a jump: its ``else`` goes, the
-    arm's statements after the ``if``, in :func:`~wayward_eagle.c.stmt.unelsed` and in a
+    arm's statements after the ``if``, in :func:`~c_clearly.c.stmt.unelsed` and in a
     reduced function; without ``stops`` the ``else`` stays."""
 
     def stops(st):

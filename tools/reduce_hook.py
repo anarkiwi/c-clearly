@@ -8,8 +8,8 @@ import sys
 HOOK = """
 import itertools, os, sys
 import dill as pickle
-import wayward_eagle.c as _c
-import wayward_eagle.c.reduce as _r
+import c_clearly.c as _c
+import c_clearly.c.reduce as _r
 
 _real, _k = _r.reduce_function, itertools.count()
 

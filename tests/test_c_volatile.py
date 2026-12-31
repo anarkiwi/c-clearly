@@ -4,8 +4,8 @@ import pytest
 from pycparser import c_ast
 
 from conftest import HEAD, steady
-from wayward_eagle.c import argue, front, stmt, volatiles
-from wayward_eagle.c import reduce as r
+from c_clearly.c import argue, front, stmt, volatiles
+from c_clearly.c import reduce as r
 
 
 def code(text):

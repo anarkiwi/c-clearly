@@ -6,8 +6,8 @@ import pytest
 from pycparser import c_ast, c_parser
 
 from conftest import HEAD, behaves, deep, strict
-from wayward_eagle.c import front, ints, reduce_unit, refine
-from wayward_eagle.c.printer import text as render_text
+from c_clearly.c import front, ints, reduce_unit, refine
+from c_clearly.c.printer import text as render_text
 
 DOWN = "for (;;) { BODY if (v == 0) break; v = v - 1; }"
 U8 = [ints.Int(8, False)] * len(ints.MODELS)
@@ -24,7 +24,7 @@ def counting(start, body_text):
 
 
 def down(start):
-    """The :class:`~wayward_eagle.c.refine.Count` of ``v`` from ``start`` down to 0."""
+    """The :class:`~c_clearly.c.refine.Count` of ``v`` from ``start`` down to 0."""
     one = c_ast.Constant("int", "1")
     step = c_ast.Assignment("=", c_ast.ID("v"), c_ast.BinaryOp("-", c_ast.ID("v"), one))
     stop = c_ast.BinaryOp("==", c_ast.ID("v"), c_ast.Constant("int", "0"))
@@ -40,7 +40,7 @@ def test_a_counter_reaching_minus_one_is_a_signed_byte(tmp_path):
 
 @pytest.mark.parametrize("start", [1, 2, 0x7F])
 def test_narrowed_in_each_model(start):
-    """:func:`~wayward_eagle.c.refine.narrowed` gives ``v >= 0`` over ``int8_t`` in both
+    """:func:`~c_clearly.c.refine.narrowed` gives ``v >= 0`` over ``int8_t`` in both
     ``int`` models: true at each value counted, false at -1."""
     count = down(start)
     seq, end = count.sequence(U8[0], ints.MODELS[0])

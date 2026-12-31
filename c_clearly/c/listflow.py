@@ -1,5 +1,5 @@
 """The control flow graph of a C function body in the statement-list form of
-:mod:`wayward_eagle.c.stmt`, and dataflow over it: reachability, liveness and available
+:mod:`c_clearly.c.stmt`, and dataflow over it: reachability, liveness and available
 copies. Sets of variables are bit masks over :attr:`Graph.bits`."""
 
 from __future__ import annotations

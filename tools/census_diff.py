@@ -1,4 +1,4 @@
-"""Differences between two ``wayward-eagle census --json`` outputs, matched by file name:
+"""Differences between two ``c-clearly census --json`` outputs, matched by file name:
 ``census_diff.py OLD.json NEW.json``. Prints each class count and site that differs."""
 
 import json

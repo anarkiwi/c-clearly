@@ -1,4 +1,4 @@
-"""Why the joiner (:mod:`wayward_eagle.c.joins`) keeps labels, over pickled
+"""Why the joiner (:mod:`c_clearly.c.joins`) keeps labels, over pickled
 ``reduce_function`` calls (:mod:`tools.reduce_hook`): ``join_refusals.py [--jobs N]
 [--examples K] [--pattern TEXT] PKL...`` replays each call and gives the first reason that
 keeps each label left, summed over the result's gotos by :func:`goto_patterns.pattern`."""
@@ -14,11 +14,11 @@ from pycparser import c_ast, c_generator
 from goto_patterns import _Walk, pattern
 from tqdm import tqdm
 
-from wayward_eagle.c import joins
-from wayward_eagle.c import query as q
-from wayward_eagle.c import reduce as r
-from wayward_eagle.c.fold import clash, facts, volatile
-from wayward_eagle.c.stmt import block, braced, children, ends_in_jump, is_goto, labels, targets
+from c_clearly.c import joins
+from c_clearly.c import query as q
+from c_clearly.c import reduce as r
+from c_clearly.c.fold import clash, facts, volatile
+from c_clearly.c.stmt import block, braced, children, ends_in_jump, is_goto, labels, targets
 
 # pylint: disable=protected-access
 

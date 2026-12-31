@@ -11,7 +11,7 @@ import dill
 from pycparser import c_generator
 from tqdm import tqdm
 
-from wayward_eagle.c import reduce_function
+from c_clearly.c import reduce_function
 
 
 def replay(path, repeat=1):

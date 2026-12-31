@@ -1,4 +1,4 @@
-"""virtuous-cycles adapter ``wayward-census``: the census' site counts and per-file measures
+"""virtuous-cycles adapter ``c-clearly-census``: the census' site counts and per-file measures
 as keys (docs/census.md)."""
 
 import glob
@@ -66,7 +66,7 @@ def _reports(options):
 
 
 def adapter(options):
-    """Return the wayward-census metrics configured in docs/census.md."""
+    """Return the c-clearly-census metrics configured in docs/census.md."""
     template = options.get("key", "{stem}:{class}")
     total = options.get("total", "{stem}:cognitive-complexity")
     keys = _keys(options)

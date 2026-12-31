@@ -8,8 +8,8 @@ import subprocess
 
 import pytest
 
-from wayward_eagle.c import front, printer as render, stmt
-from wayward_eagle.c import reduce as r
+from c_clearly.c import front, printer as render, stmt
+from c_clearly.c import reduce as r
 
 TOOLS = pathlib.Path(__file__).resolve().parents[1] / "tools"
 _SPEC = importlib.util.spec_from_file_location("volatile_trace", TOOLS / "volatile_trace.py")

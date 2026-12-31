@@ -2,7 +2,7 @@
 
 from pycparser import c_parser
 
-from wayward_eagle.c import query as q
+from c_clearly.c import query as q
 
 
 def _body(source):

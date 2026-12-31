@@ -4,16 +4,16 @@ stays, and the reduced functions behaving as the originals."""
 import pytest
 
 from conftest import behaves, own
-from wayward_eagle.c import finish, joins, retarget
-from wayward_eagle.c.recut import measures, recut
-from wayward_eagle.c import reduce as r
+from c_clearly.c import finish, joins, retarget
+from c_clearly.c.recut import measures, recut
+from c_clearly.c import reduce as r
 
 LOCALS = {"v1", "v2", "v3", "v4"}
 SIG = "void f(uint8_t *R)"
 
 
 def joined(cc, body):
-    """``body`` with its labels joined (:func:`~wayward_eagle.c.joins.rejoined`), one line."""
+    """``body`` with its labels joined (:func:`~c_clearly.c.joins.rejoined`), one line."""
     return cc.text(joins.rejoined(cc.items(body, SIG), LOCALS))
 
 

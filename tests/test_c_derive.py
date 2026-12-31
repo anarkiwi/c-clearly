@@ -6,8 +6,8 @@ import pytest
 from pycparser import c_ast, c_parser
 
 from conftest import HEAD, behaves, deep, strict
-from wayward_eagle.c import derive, front, reduce_unit
-from wayward_eagle.c import reduce as r
+from c_clearly.c import derive, front, reduce_unit
+from c_clearly.c import reduce as r
 
 
 def arms(expr, own=None):
@@ -71,7 +71,7 @@ def test_parameters_that_stay(tmp_path, head):
 
 
 def test_derivable_reads():
-    """:func:`~wayward_eagle.c.derive.derivable` maps each once-set arithmetic of
+    """:func:`~c_clearly.c.derive.derivable` maps each once-set arithmetic of
     never-stored parameters to its expression, and stops at a label."""
     unit = c_parser.CParser().parse(
         "void f(int a, int b) { v = a * 3 + b; u = a; b = 1; t = a; L: s = a; }"

@@ -5,8 +5,8 @@ import pytest
 from pycparser import c_ast
 
 from conftest import LOCALS, behaves
-from wayward_eagle.c import fold, ints, stmt
-from wayward_eagle.c import reduce as r
+from c_clearly.c import fold, ints, stmt
+from c_clearly.c import reduce as r
 
 DECLS = (
     "uint8_t R[8]; uint16_t W; volatile uint8_t V;\n"

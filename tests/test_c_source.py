@@ -3,8 +3,8 @@
 import pytest
 
 from conftest import deep
-from wayward_eagle import c
-from wayward_eagle.c import extract, reduce, stmt
+from c_clearly import c
+from c_clearly.c import extract, reduce, stmt
 
 
 @pytest.mark.parametrize("target", [c.HOST, c.NARROW])

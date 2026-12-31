@@ -3,9 +3,9 @@
 import pytest
 from pycparser import c_ast
 
-from wayward_eagle import c
-from wayward_eagle.c import printer, query
-from wayward_eagle.cli import main
+from c_clearly import c
+from c_clearly.c import printer, query
+from c_clearly.cli import main
 
 SRC = r"""#include <stdint.h>
 #define BASE (buf + 2)
@@ -215,7 +215,7 @@ def test_narrow_target(tmp_path):
 
 
 def test_cli_reduce(tmp_path, capsys):
-    """``wayward-eagle reduce`` prints or writes the file with its functions reduced."""
+    """``c-clearly reduce`` prints or writes the file with its functions reduced."""
     path = tmp_path / "t.c"
     path.write_text(
         "void w(int);\nvoid f(int p) { if (p) { if (p > 1) { w(1); } } }\n", encoding="utf-8"

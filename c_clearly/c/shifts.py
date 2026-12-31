@@ -132,7 +132,7 @@ def is_helper(node):
 def unique_helpers(nodes):
     """``nodes`` (``c_ast`` declarations) with each helper definition (:func:`is_helper`)
     after the first of its name dropped: the functions of several
-    :func:`~wayward_eagle.c.reduce.reduce_function` calls joined into one file."""
+    :func:`~c_clearly.c.reduce.reduce_function` calls joined into one file."""
     seen = set()
     out = []
     for n in nodes:

@@ -1,5 +1,5 @@
 """A C function body as nested statement lists of ``c_ast`` nodes, and what they read, write
-and jump to: the form :mod:`wayward_eagle.c.reduce` rewrites. Every nested body is a
+and jump to: the form :mod:`c_clearly.c.reduce` rewrites. Every nested body is a
 ``Compound`` whose ``block_items`` is the list, labels hold an empty statement, and a
 ``switch`` body is its arms, each a chain of labels, the last holding one ``Compound``."""
 

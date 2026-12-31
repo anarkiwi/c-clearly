@@ -16,7 +16,7 @@ import ioccc_score
 
 def functions(src, cc):
     """The names of the functions defined in ``src``, parsed with the flags of ``cc``."""
-    from wayward_eagle.c import load  # pylint: disable=import-outside-toplevel
+    from c_clearly.c import load  # pylint: disable=import-outside-toplevel
 
     return [f.decl.name for f in load(str(src), args=ioccc_score.parse_args(cc)).functions]
 

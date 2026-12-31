@@ -7,8 +7,8 @@ import sys
 
 from pycparser import c_ast
 
-from wayward_eagle.c import front
-from wayward_eagle.c.reduce import BYTES, reduce_function, reduce_unit
+from c_clearly.c import front
+from c_clearly.c.reduce import BYTES, reduce_function, reduce_unit
 
 
 def main(argv=None):

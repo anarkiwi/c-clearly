@@ -3,7 +3,7 @@
 import pytest
 from pycparser import c_ast, c_parser
 
-from wayward_eagle.c import ints
+from c_clearly.c import ints
 
 U8, S8, U16 = ints.Int(8, False), ints.Int(8, True), ints.Int(16, False)
 PARSER = c_parser.CParser()

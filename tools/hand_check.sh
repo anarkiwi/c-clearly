@@ -7,7 +7,7 @@ cd "${1:-out/hand}"
 root=$PWD
 mkdir -p reduced
 includes=(-I original)
-wayward-eagle reduce original/*.c "${includes[@]}" --out-dir reduced -j 4
+c-clearly reduce original/*.c "${includes[@]}" --out-dir reduced -j 4
 for arm in original reduced; do
     echo "Checking $arm at ${SECONDS}s"
     cc=(gcc -std=c99 -O1 "${includes[@]}")

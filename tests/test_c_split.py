@@ -3,7 +3,7 @@
 import pytest
 
 from conftest import behaves, own
-from wayward_eagle.c import split
+from c_clearly.c import split
 
 GHOULS = (
     "uint8_t R0[0x80];\n"

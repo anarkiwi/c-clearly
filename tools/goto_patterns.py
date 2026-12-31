@@ -13,8 +13,8 @@ import sys
 from pycparser import c_ast
 from tqdm import tqdm
 
-from wayward_eagle.c import front
-from wayward_eagle.c import query as q
+from c_clearly.c import front
+from c_clearly.c import query as q
 
 LOOPS = (c_ast.For, c_ast.While, c_ast.DoWhile)
 

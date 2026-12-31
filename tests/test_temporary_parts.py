@@ -1,6 +1,6 @@
 """Definition-level witnesses for local variable classifications."""
 
-from wayward_eagle.c.flow import Flow
+from c_clearly.c.flow import Flow
 
 
 def test_occurrences(cc):

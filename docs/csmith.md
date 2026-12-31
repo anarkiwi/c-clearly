@@ -3,14 +3,14 @@
 `tools/csmith_check.py` checks that reduction keeps what C does, on programs unlike
 deity-informant's: [Csmith](https://github.com/csmith-project/csmith) generates random C
 free of undefined behaviour that prints a checksum of its globals. For each seed the
-original and its `wayward-eagle reduce` output are built with gcc and run; the checksums
+original and its `c-clearly reduce` output are built with gcc and run; the checksums
 must match. A seed whose original does not build or finish within `--timeout` is skipped.
 
 ```sh
-docker build -f docker/csmith.Dockerfile -t wayward-eagle-csmith .
+docker build -f docker/csmith.Dockerfile -t c-clearly-csmith .
 mkdir -p out/csmith
 docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD/out:/src/out" wayward-eagle-csmith \
+  -v "$PWD/out:/src/out" c-clearly-csmith \
   python3 tools/csmith_check.py --seeds 1:501 -j 8
 ```
 
@@ -60,7 +60,7 @@ with Virtuous Cycles installed in the host environment.
 pip install git+https://github.com/anarkiwi/virtuous-cycles@16397c66087a6b7cc0e4fb66f4f1fbdd163d661a
 mkdir -p out/ratchet
 docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD/out:/src/out" wayward-eagle-csmith \
+  -v "$PWD/out:/src/out" c-clearly-csmith \
   python3 tools/reduction_metrics.py --ratchet --out out/ratchet -j 4
 cat out/ratchet/comparison.md
 virtuous-cycles report
@@ -89,7 +89,7 @@ Timing, memory and object size remain diagnostic.
 
 ## Competitive comparison
 
-The CI job summary shows the original, clang-tidy fixes and Wayward Eagle
+The CI job summary shows the original, clang-tidy fixes and c-clearly
 for each corpus. All three use GNU C11, the same include paths and the
 pinned clang-tidy complexity check. Older comparisons using strict C99
 or including headers have different totals. The Docker build caches
@@ -104,7 +104,7 @@ conflicting declarations. A second failure fails the measurement.
 Unchanged inputs reuse the original scores. Changed files get a GCC
 syntax check and a fresh score for the input definitions. These checks
 measure static complexity. The separate differential jobs still test
-Wayward Eagle behaviour. The comparison adds no executable runs.
+c-clearly behaviour. The comparison adds no executable runs.
 
 For each of `total`, `maximum`, `over25` and `excess25`, the corresponding
 `behind_*` budget sums this quantity over files in one corpus.

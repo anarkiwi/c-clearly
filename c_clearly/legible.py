@@ -157,7 +157,7 @@ def summed(unit, *exprs):
 
 
 def _array(unit, n):
-    """The :class:`~wayward_eagle.c.Symbol` of the file-scope array ``n`` names, or None."""
+    """The :class:`~c_clearly.c.Symbol` of the file-scope array ``n`` names, or None."""
     sym = unit.symbol(n) if isinstance(n, c_ast.ID) else None
     if sym is None or sym.kind != "VarDecl" or sym.function is not None:
         return None

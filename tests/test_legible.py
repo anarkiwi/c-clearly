@@ -4,8 +4,8 @@ and function size, on synthetic C."""
 import pytest
 from pycparser import c_ast
 
-from wayward_eagle import c, legible
-from wayward_eagle.c import flow
+from c_clearly import c, legible
+from c_clearly.c import flow
 
 HEAD = "#include <stdint.h>\nint g;\nvoid tick(void);\n__attribute__((noreturn)) void trap(int);\n"
 

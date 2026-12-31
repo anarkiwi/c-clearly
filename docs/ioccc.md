@@ -30,9 +30,9 @@ build error, `differs`, or a reduce failure) of each function that fails.
 
 ```sh
 python3 tools/ioccc_score.py --fetch
-docker build -f docker/csmith.Dockerfile -t wayward-eagle-csmith .
+docker build -f docker/csmith.Dockerfile -t c-clearly-csmith .
 docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD/out:/src/out" wayward-eagle-csmith python3 tools/ioccc_score.py -j 32
+  -v "$PWD/out:/src/out" c-clearly-csmith python3 tools/ioccc_score.py -j 32
 ```
 
 Outcomes are `same`, `untestable` (no input on which the original is deterministic),

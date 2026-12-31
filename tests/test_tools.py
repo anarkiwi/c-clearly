@@ -180,7 +180,7 @@ def test_uncompensated_losses(reduction):
         "hand:behind_over25": 1,
         "hand:behind_excess25": 2,
     }
-    assert "| hand | Wayward Eagle | 33 | 27 | 1 | 2 |" in lines
+    assert "| hand | c-clearly | 33 | 27 | 1 | 2 |" in lines
 
 
 def test_competition_publish(tmp_path, reduction, monkeypatch):

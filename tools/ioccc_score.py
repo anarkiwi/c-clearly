@@ -233,7 +233,7 @@ def parse_args(cc):
 
 def census_of(path, cc):
     """``(summed complexity, largest complexity, functions, sites per class)`` of ``path``."""
-    from wayward_eagle import census  # pylint: disable=import-outside-toplevel
+    from c_clearly import census  # pylint: disable=import-outside-toplevel
 
     rep = census.census(str(path), args=parse_args(cc))
     cx = list(rep.complexity.values())
@@ -246,8 +246,8 @@ def reduce_file(src, out, cc, functions=None):
     functions named ``functions`` when given; whether the text changed."""
     # pylint: disable=import-outside-toplevel
     from pycparser import c_ast
-    from wayward_eagle.c import load, reduce_unit
-    from wayward_eagle.c.reduce import BYTES
+    from c_clearly.c import load, reduce_unit
+    from c_clearly.c.reduce import BYTES
 
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
     status = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int"]))

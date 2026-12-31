@@ -1,7 +1,7 @@
 """Worklist convergence and reuse of stable cleanup results."""
 
 from conftest import LOCALS
-from wayward_eagle.c import finish, listflow, passes
+from c_clearly.c import finish, listflow, passes
 
 
 def test_dead_store_cascade(cc):

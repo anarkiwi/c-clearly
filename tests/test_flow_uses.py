@@ -2,8 +2,8 @@
 
 import pytest
 
-from wayward_eagle import c
-from wayward_eagle.c.flow import Analysis, without_dead_initializers
+from c_clearly import c
+from c_clearly.c.flow import Analysis, without_dead_initializers
 
 
 def analysis(cc, body):

@@ -1,4 +1,4 @@
-"""wayward-eagle's C layer: clang's AST of a C file as pycparser ``c_ast``, clang's semantics
+"""c-clearly's C layer: clang's AST of a C file as pycparser ``c_ast``, clang's semantics
 in a side table, queries over the nodes, a renderer, and the reducer (docs/c.md)."""
 
 from .front import (

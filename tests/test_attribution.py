@@ -4,9 +4,9 @@ import json
 import sys
 from collections import Counter
 
-from wayward_eagle.attribution import charges, graph
-from wayward_eagle.census import Unit
-from wayward_eagle.c import front
+from c_clearly.attribution import charges, graph
+from c_clearly.census import Unit
+from c_clearly.c import front
 
 
 def test_reconstruction(tmp_path):

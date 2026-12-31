@@ -20,9 +20,9 @@ from tqdm import tqdm
 
 import csmith_check
 import ioccc_score
-from wayward_eagle import census
-from wayward_eagle.c import load, reduce_unit
-from wayward_eagle.c.reduce import BYTES
+from c_clearly import census
+from c_clearly.c import load, reduce_unit
+from c_clearly.c.reduce import BYTES
 
 
 class Slow(Exception):

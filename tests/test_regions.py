@@ -3,8 +3,8 @@
 import pytest
 
 from conftest import HEAD, run
-from wayward_eagle import cli
-from wayward_eagle.c import load, query as q, regions
+from c_clearly import cli
+from c_clearly.c import load, query as q, regions
 
 
 def test_loop(tmp_path, capsysbinary):

@@ -1,13 +1,13 @@
 # Rewrites
 
-`wayward_eagle.c.reduce` rewrites a `c_ast.FuncDef`:
+`c_clearly.c.reduce` rewrites a `c_ast.FuncDef`:
 `reduce_function(fd, noreturn, status, taken, outer)` returns `[FuncDef]`, each piece `static` and
 named apart from `taken` and every name `fd` mentions, the original last (`reduce_unit` and
-`wayward-eagle reduce` do this for every function of a file, taking the file's names; see
+`c-clearly reduce` do this for every function of a file, taking the file's names; see
 [the C layer](c.md#reducing)).
 
 Every access to a volatile object is behaviour (C11 5.1.2.3p6), so no rewrite drops, adds,
-merges or reorders one (`wayward_eagle.c.volatiles`). A variable is volatile when its type
+merges or reorders one (`c_clearly.c.volatiles`). A variable is volatile when its type
 spells `volatile` anywhere (the object, an element, a pointee), names a typedef or a
 `struct`/`union` that does, or, from `reduce_unit`, clang's type of it does; such a variable
 is never folded, propagated, dropped as a dead store, retyped or counted anew, never passed to
@@ -19,7 +19,7 @@ an `else if`, an `else` and a `goto` one. A function is
 
 1. prepared ([below](#preparing-and-finishing)) and refined (`refine.refined`, then
    `refine.Rotation` with widening, [below](#refinement));
-2. with its *outlined joins* (`wayward_eagle.c.outline`): at each top-level label every goto
+2. with its *outlined joins* (`c_clearly.c.outline`): at each top-level label every goto
    to which lies in one statement before it, the code between that statement and the label
    (holding no label), which the sunk tails below cannot put on the two paths falling to
    the label, becomes a function returning nothing (`NAME_xK`, made as an extraction is)
@@ -98,7 +98,7 @@ Lists shared between parents use a fresh search after substitution at every occu
   follows the loop.
 
 The head condition is derived exactly. With `v`'s declared type (8 or 16 bits) and C's
-integer rules under a 16-bit `int` and again under a 32-bit `int` (`wayward_eagle.c.ints`:
+integer rules under a 16-bit `int` and again under a 32-bit `int` (`c_clearly.c.ints`:
 literal types, integer promotions, usual arithmetic conversions, wrapping on conversion,
 signed overflow, division by zero and bad shifts undefined), `v` runs from its init: at each
 value the body runs, `x` is evaluated, and if false the step gives the next value. This
@@ -182,7 +182,7 @@ and trimming in order whenever their inputs change. Folding and dead
 store removal settle internally. A repeated tree ends a cycle. Each
 piece has its own schedule and immutable type context.
 
-Over each piece's control flow graph (`wayward_eagle.c.listflow`: a node per expression
+Over each piece's control flow graph (`c_clearly.c.listflow`: a node per expression
 evaluated, a call to a `noreturn` function ending its path; liveness, available copies,
 reachability):
 
@@ -191,7 +191,7 @@ reachability):
   available (on every path the last store to `v` is that copy and `u` is not stored since),
   when it is available at every read of `v` it reaches and no such read is in an expression
   storing `u`, or storing `v` other than as `v = ..` not storing it again;
-- *single-use temporaries folded* (`wayward_eagle.c.fold`, dewolf's expression propagation):
+- *single-use temporaries folded* (`c_clearly.c.fold`, dewolf's expression propagation):
   a store `v = e;` (a statement) to a local, not volatile, is dropped and `e` read in place of `v` at the
   one read of `v` it reaches, when
   - `e` stores nothing, holds no comma, does not read `v` and touches nothing `volatile`;
@@ -214,12 +214,12 @@ reachability):
     cognitive complexity does not rise;
 
   repeated until none applies (one fold may open another, folding a chain into its end);
-- *stores into tail calls* (`wayward_eagle.c.argue`): `v = e;` right before a call nothing
+- *stores into tail calls* (`c_clearly.c.argue`): `v = e;` right before a call nothing
   runs after (a `return;` follows it, or it ends a function returning nothing) that takes the
   local `v` alone as one argument and reads it nowhere else, the parameter being of `v`'s
   type (its qualifiers too), `v` not volatile, is dropped and the call takes `e` there; neither `e` nor the other arguments may
   have an effect or touch anything `volatile` (`e` may read `v`: the value it had);
-- *arithmetic shifts* (`wayward_eagle.c.shifts`): under an `if` whose condition reads one
+- *arithmetic shifts* (`c_clearly.c.shifts`): under an `if` whose condition reads one
   `uint8_t` variable `x` alone and holds exactly when its top bit is set (or exactly when it
   is clear), checked over all 256 values in both models, with `x` stored in neither arm and
   never addressed, the negative arm's `(x >> n) ^ M` or `(x >> n) | M` (`n` from 1 to 7, `M`
@@ -228,12 +228,12 @@ reachability):
   `asr8`'s definition (the 6502's `EOR #$FF; LSR; EOR #$FF`) and `helpers(functions)` names
   those a function's pieces call; `reduce_function` returns their definitions (`is_helper`)
   before its pieces, and `reduce_unit` keeps each with the first function calling it;
-- *comma conditions split* (`wayward_eagle.c.split`): an `if` with no `else` whose condition
+- *comma conditions split* (`c_clearly.c.split`): an `if` with no `else` whose condition
   is `A && (S, B)` becomes `if (A) { S; if (B) T }`, the expressions `S` of the comma
   statements in order; `!(A || (S, B))` is `!A && !(S, B)`, and `!(S, B)` tests `!B` after
   `S`. Each expression is evaluated once, in the same order and under the same tests; a
   chain of such operands splits in turn;
-- *undone steps* (`wayward_eagle.c.undo`): an `if` an arm of which ends in a step
+- *undone steps* (`c_clearly.c.undo`): an `if` an arm of which ends in a step
   `L = L + k` (`k + L`, `L - k`, `+=`, `-=`, `++`, `--`; `k` an integer literal), followed
   straight away by the step of `L` by `-k`, has both go, the undo put at the end of each
   other arm control falls off (an empty `else` arm given it, an arm ending in a jump
@@ -242,7 +242,7 @@ reachability):
   one indexed by pure expressions not reading the array, no name in it `volatile` or of
   unknown type. An `if` left with only its `else` arm is negated; one left with no arm and
   a pure condition goes;
-- *byte tests narrowed* (`wayward_eagle.c.ranges`): under an `if` whose condition reads one
+- *byte tests narrowed* (`c_clearly.c.ranges`): under an `if` whose condition reads one
   8-bit variable `v` alone (calling and storing nothing; `v` never addressed, not `volatile`),
   defined and the same at each of `v`'s values in both models, a test of `v` alone in an arm
   (an arm ending in a jump with no `else` has the statements after the `if` as its other
@@ -251,13 +251,13 @@ reachability):
   with it at every value the outer test lets into that arm, in both models: a literal of the
   test first, then its operator, an ordered comparison over `!=`, `k` not negative, strict.
   A test holding at all of those values or at none stays;
-- *`switch` arms merged* (`wayward_eagle.c.cases`): adjacent arms of a `switch` whose bodies
+- *`switch` arms merged* (`c_clearly.c.cases`): adjacent arms of a `switch` whose bodies
   are the same tree and end in a jump, with no fall into the next case in them, are one arm
   holding all their labels in order (`case 3: case 4: { break; }`); an arm whose last
   statements are the whole body of the next arm (more than its jump, holding no label), after
   statements that fall off their end, keeps those statements and falls into the next arm
   (`case 1: { w(1); __attribute__((fallthrough)); } case 3: { w(q); break; }`);
-- *carry chains as sums* (`wayward_eagle.c.carry`, unless `carries=False`), in each piece after
+- *carry chains as sums* (`c_clearly.c.carry`, unless `carries=False`), in each piece after
   it is finished, then temporaries folded again; each over locals typed `uint8_t` that one
   piece alone mentions and none takes, none volatile, and kept only where it lowers the piece's cognitive
   complexity, else its statements, else its nodes:
@@ -288,7 +288,7 @@ reachability):
   variable or constant, or a call of variables and constants) that would then be in two
   places (two `return 0`, or code after the site's own list its caller keeps for other
   paths) leaves the piece a status;
-- *retargeted gotos* (`wayward_eagle.c.retarget`): a label right after a copy `x = y` of one
+- *retargeted gotos* (`c_clearly.c.retarget`): a label right after a copy `x = y` of one
   variable to another of the same integer type in both data models (each a local, or a
   file-scope scalar spelling no `volatile` among the declarators the caller passes as
   `outer`) is moved before it, again while that applies, where `x == y` holds at every goto
@@ -296,13 +296,13 @@ reachability):
   either, and, when either is file-scope or a local whose address the piece takes, no call
   and no store through a subscript,
   dereference or member lies between; the copy then changes nothing on the gotos' paths;
-- *sunk tails* (`wayward_eagle.c.sink`): a label every `goto` to which lies in the statements
+- *sunk tails* (`c_clearly.c.sink`): a label every `goto` to which lies in the statements
   before it in its own list goes, the statements between the first of them and the label
   put on each path falling to it (an `if` not taken, an arm's end, before a `break` of a
   `switch` the `goto` breaks out of, the `default` a `switch` lacks), each `goto` leaving, where that keeps or lowers the
   cost; a `goto` inside a loop, a label also reached from after it, or a tail holding code
   that would go on two paths (no statement of code is copied), stays;
-- *joins by condition* (`wayward_eagle.c.joins`), nested lists first:
+- *joins by condition* (`c_clearly.c.joins`), nested lists first:
   - an infinite loop left by one `break` of its own and by gotos to one label outside it
     (none in a loop or `switch` nested in it), the statements after it ending in a jump and
     holding no label, `break` or `continue`, has them put at the `break`, each goto a
@@ -317,16 +317,16 @@ reachability):
     after it;
 
   each where the cognitive complexity, counted as printed (`else if`), does not rise;
-- *values returned from each arm* (`wayward_eagle.c.returns`): in a function returning a
+- *values returned from each arm* (`c_clearly.c.returns`): in a function returning a
   value, a last `return v;` of a local `v`, not `volatile`, after an `if` every path through
   which stores `v` last returns each stored value where it is stored, cast to `v`'s type
   when the function returns another (a literal `v`'s type holds bare);
 - *no else after a jump*: an `if` whose then arm ends in a jump or a call to a `noreturn`
   function loses its `else`, the arm's statements following the `if`, at every depth;
-- *labelled pieces cut again* (`wayward_eagle.c.recut`, unless `recut=False`): a piece
+- *labelled pieces cut again* (`c_clearly.c.recut`, unless `recut=False`): a piece
   returning nothing left with a top-level label is reduced again, kept where that lowers
   both its gotos and its total cognitive complexity and adds no piece returning exit codes;
-- *derived parameters* (`wayward_eagle.c.derive`): a local the function stores once, by a
+- *derived parameters* (`c_clearly.c.derive`): a local the function stores once, by a
   top-level `v = e;` before any statement holding a `goto` or a label, `e` arithmetic
   (`stmt.pure`: no call, no memory access, nothing volatile) of parameters it never stores, `v` not volatile, is set at the start
   of each `static` piece taking it beside every parameter `e` reads, and no longer passed;
@@ -335,7 +335,7 @@ reachability):
 - a parameter of a `static` piece it never mentions goes, with its argument in each call of
   the piece, until none is left; a parameter of the original function it never reads is
   `(void)p;`.
-- *constant arguments* (`wayward_eagle.c.consts`), over the pieces of one function, until
+- *constant arguments* (`c_clearly.c.consts`), over the pieces of one function, until
   none applies: a parameter of a piece no call of which stores or addresses it, every call
   passing a constant for it, is that constant. The constant comes from a literal, or from the
   conditions on every path to the call (`v == K`, `!v`, through `&&`, an `if` arm, an

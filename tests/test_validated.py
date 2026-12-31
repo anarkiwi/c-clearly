@@ -2,8 +2,8 @@
 
 import pytest
 
-from wayward_eagle import c, census, cli
-from wayward_eagle.c import source, spelling
+from c_clearly import c, census, cli
+from c_clearly.c import source, spelling
 
 
 def test_prototype_attribute():

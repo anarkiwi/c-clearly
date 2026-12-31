@@ -1,6 +1,6 @@
 """Definitions eligible for widening in an add-with-carry chain."""
 
-from wayward_eagle.c.carry import Carrier, _Sums
+from c_clearly.c.carry import Carrier, _Sums
 
 
 def test_single_store_with_multiple_uses(cc):

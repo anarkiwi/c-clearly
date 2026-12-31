@@ -80,7 +80,7 @@ def _arm(items, v, t, xs):
 def simplest(cond, v, t, xs):
     """The comparison ``v OP k`` of fewer nodes than ``cond``, a test of byte ``v`` (type
     ``t``) alone, agreeing with it at each of ``xs`` in every model: one agreeing at every
-    value of ``t`` first, then by :func:`~wayward_eagle.c.refine.bound`, ``cond``'s operator
+    value of ``t`` first, then by :func:`~c_clearly.c.refine.bound`, ``cond``'s operator
     kept where it can be; None when none, or ``cond`` holds at all of ``xs`` or at none."""
     if q.calls(cond) or q.writes(cond):
         return None
