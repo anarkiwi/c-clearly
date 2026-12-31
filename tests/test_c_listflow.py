@@ -4,8 +4,8 @@ and the rewrites they justify."""
 from pycparser import c_ast
 
 from conftest import LOCAL, behaves
-from wayward_eagle.c import listflow as flow, stmt
-from wayward_eagle.c import reduce as r
+from c_clearly.c import listflow as flow, stmt
+from c_clearly.c import reduce as r
 
 INT = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int"]))
 TYPES = {v: INT for v in LOCAL}

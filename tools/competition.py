@@ -3,7 +3,7 @@
 import subprocess
 
 import cognitive_check
-from wayward_eagle import census
+from c_clearly import census
 
 CHECKS = (
     "readability-else-after-return",
@@ -68,7 +68,7 @@ def report(name, rows, values, lines):
     for arm, label in (
         ("before", "Original"),
         ("tidy", f"clang-tidy ({retries} retries)"),
-        ("after", "Wayward Eagle"),
+        ("after", "c-clearly"),
     ):
         totals = [(max if key == "maximum" else sum)(r[arm][key] for r in rows) for key in KEYS]
         lines.append("| " + " | ".join(map(str, [name, label, *totals])) + " |")

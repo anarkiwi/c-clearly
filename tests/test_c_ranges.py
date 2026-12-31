@@ -4,8 +4,8 @@ import pytest
 from pycparser import c_ast
 
 from conftest import behaves
-from wayward_eagle.c import ranges
-from wayward_eagle.c.ints import MODELS, Int, value
+from c_clearly.c import ranges
+from c_clearly.c.ints import MODELS, Int, value
 
 U8 = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["uint8_t"]))
 I8 = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int8_t"]))
@@ -141,7 +141,7 @@ def test_tests_that_stay(cc, src, types):
 
 @pytest.mark.parametrize("t", [Int(8, False), Int(8, True)])
 def test_simplest_agrees_in_both_models(cc, t):
-    """:func:`~wayward_eagle.c.ranges.simplest` of a byte test gives a comparison taking each
+    """:func:`~c_clearly.c.ranges.simplest` of a byte test gives a comparison taking each
     value of a range as the test does in both data models, or None where they differ."""
     xs = list(range(-128, 0)) if t.signed else list(range(0x10, 0x100))
     (st,) = cc.items(f"if ({INNER}) w(1);")

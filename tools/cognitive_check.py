@@ -1,5 +1,5 @@
 """Compare clang-tidy's ``readability-function-cognitive-complexity`` scores with
-:func:`wayward_eagle.c.query.cognitive` per function, to recheck the model after a
+:func:`c_clearly.c.query.cognitive` per function, to recheck the model after a
 clang-tidy upgrade: ``cognitive_check.py FILE.c... [-I DIR]``; prints each difference."""
 
 import argparse
@@ -8,8 +8,8 @@ import sys
 
 from tqdm import tqdm
 
-from wayward_eagle import census
-from wayward_eagle.c import query
+from c_clearly import census
+from c_clearly.c import query
 
 CONFIG = json.dumps(
     {

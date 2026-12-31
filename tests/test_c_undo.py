@@ -4,8 +4,8 @@ import pytest
 from pycparser import c_ast
 
 from conftest import behaves, own, reduced
-from wayward_eagle.c import undo
-from wayward_eagle.c.reduce import declarators
+from c_clearly.c import undo
+from c_clearly.c.reduce import declarators
 
 U8 = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["uint8_t"]))
 I8 = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int8_t"]))
@@ -136,7 +136,7 @@ def test_locals_need_types(cc):
 
 
 def test_step():
-    """:func:`~wayward_eagle.c.undo.step` of a statement adding no integer literal is None."""
+    """:func:`~c_clearly.c.undo.step` of a statement adding no integer literal is None."""
     v = c_ast.ID("v")
     assert undo.step(c_ast.Assignment("+=", v, c_ast.Constant("double", "1.0"))) is None
     one = c_ast.Constant("int", "1")

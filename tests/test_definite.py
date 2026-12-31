@@ -2,7 +2,7 @@
 
 import pytest
 
-from wayward_eagle.c import stmt
+from c_clearly.c import stmt
 
 
 @pytest.mark.parametrize(

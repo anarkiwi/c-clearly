@@ -3,8 +3,8 @@
 import pytest
 
 from conftest import DRIVER, HEAD, run
-from wayward_eagle import c
-from wayward_eagle.c import partition, passes, planner
+from c_clearly import c
+from c_clearly.c import partition, passes, planner
 
 
 def _one(removed, helper, jumps=0):

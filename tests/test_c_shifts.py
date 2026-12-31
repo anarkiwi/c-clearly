@@ -6,7 +6,7 @@ import pytest
 from pycparser import c_ast
 
 from conftest import HEAD, behaves, run, strict
-from wayward_eagle.c import (
+from c_clearly.c import (
     HELPERS,
     front,
     helpers,

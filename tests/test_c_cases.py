@@ -6,7 +6,7 @@ import pytest
 from pycparser import c_ast
 
 from conftest import behaves
-from wayward_eagle.c import cases
+from c_clearly.c import cases
 
 
 def body(text):

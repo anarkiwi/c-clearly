@@ -9,9 +9,9 @@ import sys
 
 import pytest
 
-from wayward_eagle import census as cen
-from wayward_eagle import adapter as ad
-from wayward_eagle.cli import main
+from c_clearly import census as cen
+from c_clearly import adapter as ad
+from c_clearly.cli import main
 
 FUZZ = pathlib.Path(__file__).parent / "fixtures" / "fuzz"
 HEAD = "#include <stdint.h>\nint g;\nvoid tick(void);\n"
@@ -748,7 +748,7 @@ def test_ratchet(tmp_path):
     corpus = tmp_path / "c"
     shutil.copytree(FUZZ, corpus)
     (tmp_path / "virtuous-cycles.toml").write_text(
-        '[[metric]]\nname = "census"\nadapter = "wayward-census"\n'
+        '[[metric]]\nname = "census"\nadapter = "c-clearly-census"\n'
         'budget = "budgets/census.json"\n[metric.options]\nfiles = ["c/*.c"]\n'
         'include = ["c"]\n',
         encoding="utf-8",

@@ -4,8 +4,8 @@ on statement lists, and on whole functions built and run before and after reduci
 from pycparser import c_ast
 
 from conftest import LOCAL, behaves, deep, reduced
-from wayward_eagle.c import refine, stmt
-from wayward_eagle.c import reduce as r
+from c_clearly.c import refine, stmt
+from c_clearly.c import reduce as r
 
 INT = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int"]))
 

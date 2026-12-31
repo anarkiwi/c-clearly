@@ -4,8 +4,8 @@ a call's value is unknown, and the rewritten functions behaving as the originals
 import pytest
 
 from conftest import DRIVER, HEAD, run
-from wayward_eagle.c import consts, printer
-from wayward_eagle.c.flow import parameters
+from c_clearly.c import consts, printer
+from c_clearly.c.flow import parameters
 
 
 def pieces(cc, src):
@@ -18,7 +18,7 @@ def pieces(cc, src):
 def same(tmp_path, src):
     """``src`` with its pieces specialised, asserting it prints what ``src`` does over the
     driver's inputs."""
-    from wayward_eagle.c import front  # pylint: disable=import-outside-toplevel
+    from c_clearly.c import front  # pylint: disable=import-outside-toplevel
 
     path = tmp_path / "orig.c"
     text = HEAD + src + "\n" + DRIVER.replace("RUN", "f()")

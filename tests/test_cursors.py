@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from wayward_eagle import cli
-from wayward_eagle.census import Unit
-from wayward_eagle.cursors import report
+from c_clearly import cli
+from c_clearly.census import Unit
+from c_clearly.cursors import report
 
 HEADER = """
 typedef unsigned char byte;

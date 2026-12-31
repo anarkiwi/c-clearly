@@ -18,10 +18,10 @@ from tqdm import tqdm
 import cognitive_check
 import competition
 import perf
-from wayward_eagle import c, census
-from wayward_eagle.c.query import cognitive_parts
-from wayward_eagle.c.reduce import BYTES
-from wayward_eagle.c.spelling import comments
+from c_clearly import c, census
+from c_clearly.c.query import cognitive_parts
+from c_clearly.c.reduce import BYTES
+from c_clearly.c.spelling import comments
 
 
 def breakdown(fd):

@@ -1,5 +1,5 @@
 """Readability-defect census of C: each site, by class, that clang-tidy's checks or the checks
-here over clang's AST (as :mod:`wayward_eagle.c` holds it) find (docs/census.md)."""
+here over clang's AST (as :mod:`c_clearly.c` holds it) find (docs/census.md)."""
 
 from __future__ import annotations
 
@@ -213,13 +213,13 @@ class Unit:  # pylint: disable=too-many-instance-attributes
     # Effects.
 
     def callee(self, call):
-        """The :class:`~wayward_eagle.c.Symbol` of the function a call names, or None."""
+        """The :class:`~c_clearly.c.Symbol` of the function a call names, or None."""
         sym = self.c.symbol(call)
         return sym if sym is not None and sym.kind == "FunctionDecl" else None
 
     def _summaries(self):
         """``{name: (reads, writes)}`` of each function defined here: the locations (as
-        :func:`~wayward_eagle.c.flow.footprint`'s) a call to it may read and write beyond its
+        :func:`~c_clearly.c.flow.footprint`'s) a call to it may read and write beyond its
         own automatic variables, a least fixed point over the calls it makes."""
         self.access, body = {}, {}
         for f in self.functions:
@@ -262,7 +262,7 @@ class Unit:  # pylint: disable=too-many-instance-attributes
         return bool(self.call_access(n)[1])
 
     def target(self, lv):
-        """The :class:`~wayward_eagle.c.Symbol` of the variable an lvalue names, or None."""
+        """The :class:`~c_clearly.c.Symbol` of the variable an lvalue names, or None."""
         var = q.variable(lv)
         return self.c.symbol(var) if var is not None else None
 
@@ -365,7 +365,7 @@ class Unit:  # pylint: disable=too-many-instance-attributes
         return self.integer(sym.type) and self.constant(rhs)
 
     def flow(self, f):
-        """The :class:`~wayward_eagle.c.flow.Flow` of function ``f``, calls' effects and
+        """The :class:`~c_clearly.c.flow.Flow` of function ``f``, calls' effects and
         locations as this unit decides them."""
         return Flow(self.c, f, self._call_effect, self._copyable, self.call_access)
 
@@ -577,7 +577,7 @@ class Unit:  # pylint: disable=too-many-instance-attributes
         return var.kind == "VarDecl" and self._own(var) and self.integer(var.type)
 
     def integer(self, typ):
-        """Whether :class:`~wayward_eagle.c.Type` ``typ`` is an integer type."""
+        """Whether :class:`~c_clearly.c.Type` ``typ`` is an integer type."""
         return _width(self.models[c.HOST], typ) is not None
 
     def _each_iteration(self, step, part, parts):
@@ -692,7 +692,7 @@ class Unit:  # pylint: disable=too-many-instance-attributes
 
     def complexity(self):
         """``(sites, {function: score})`` of each function's cognitive complexity
-        (:func:`wayward_eagle.c.query.cognitive`), those above zero, at its name."""
+        (:func:`c_clearly.c.query.cognitive`), those above zero, at its name."""
         sites, scores = [], {}
         for f in self.functions:
             score = q.cognitive(f.body)

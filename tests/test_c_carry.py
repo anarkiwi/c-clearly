@@ -4,8 +4,8 @@ reduced functions printing what the originals did over a sweep of byte values.""
 import pytest
 
 from conftest import run
-from wayward_eagle.c import front
-from wayward_eagle.c import reduce as r
+from c_clearly.c import front
+from c_clearly.c import reduce as r
 
 HEAD = (
     "typedef unsigned char uint8_t; typedef unsigned short uint16_t;\n"

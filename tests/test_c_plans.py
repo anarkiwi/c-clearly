@@ -1,10 +1,10 @@
 """Comparing extraction overhead, shared conditional tails and convergence."""
 
 from conftest import behaves, deep
-from wayward_eagle.c import extract as ex
-from wayward_eagle.c import reduce as r
-from wayward_eagle.c import recut
-from wayward_eagle.c.planner import Cost
+from c_clearly.c import extract as ex
+from c_clearly.c import reduce as r
+from c_clearly.c import recut
+from c_clearly.c.planner import Cost
 
 
 def test_share_conditional_suffix(tmp_path):

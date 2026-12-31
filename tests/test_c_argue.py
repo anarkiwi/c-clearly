@@ -1,8 +1,8 @@
 """Stores folded into the tail call after them."""
 
 from conftest import behaves, own
-from wayward_eagle.c import reduce as r, stmt
-from wayward_eagle.c.argue import argued
+from c_clearly.c import reduce as r, stmt
+from c_clearly.c.argue import argued
 
 SIGS = "void t1(int a, int b); void t2(long a);\n"
 

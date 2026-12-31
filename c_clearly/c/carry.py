@@ -108,7 +108,7 @@ class _Sums(Graph):
 class Carrier:  # pylint: disable=too-few-public-methods
     """The carry rewrites of a statement list over ``types`` (``{name: type tree}``, updated
     for the variables it widens), widening only ``eligible``; ``ret``, ``outer`` and ``stops``
-    as :class:`~wayward_eagle.c.fold.Folder` takes them."""
+    as :class:`~c_clearly.c.fold.Folder` takes them."""
 
     def __init__(
         self, types, eligible, ret=None, outer=None, stops=None

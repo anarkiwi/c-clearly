@@ -3,8 +3,8 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "wayward-eagle"
-version = "0.11.1"
+name = "c-clearly"
+version = "0.11.2"
 description = "Lower the cognitive complexity of C function bodies, keeping what they do, and census C readability defects"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -30,16 +30,16 @@ dependencies = [
 dev = ["pytest", "pytest-xdist", "pytest-cov", "black", "pylint", "pysayme>=0.15"]
 
 [project.scripts]
-wayward-eagle = "wayward_eagle.cli:main"
+c-clearly = "c_clearly.cli:main"
 
 [project.entry-points."virtuous_cycles.adapters"]
-wayward-census = "wayward_eagle.adapter:adapter"
+c-clearly-census = "c_clearly.adapter:adapter"
 
 [project.urls]
-Repository = "https://github.com/anarkiwi/wayward-eagle"
+Repository = "https://github.com/anarkiwi/c-clearly"
 
 [tool.setuptools]
-packages = ["wayward_eagle", "wayward_eagle.c"]
+packages = ["c_clearly", "c_clearly.c"]
 
 [tool.black]
 line-length = 100
@@ -56,9 +56,9 @@ testpaths = ["tests"]
 # Code here must not duplicate code its dependencies already export (pysayme). A key in
 # `allow` is a deliberate duplicate; its value says why.
 [tool.pysayme]
-roots = ["wayward_eagle", "tests", "tools"]
+roots = ["c_clearly", "tests", "tools"]
 strict-roots = true
 strict-reasons = true
 
 [tool.pysayme.allow]
-"tools/join_refusals.py:_arm -> wayward_eagle/c/joins.py:_Joiner._ends" = "a mirror of the joiner's checks that names which one holds, where the joiner only refuses"
+"c_clearly/c/joins.py:_Joiner._ends -> tools/join_refusals.py:_arm" = "a mirror of the joiner's checks that names which one holds, where the joiner only refuses"

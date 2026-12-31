@@ -1,8 +1,8 @@
 """Required branch edges on cursor paths, including loop and switch joins."""
 
-from wayward_eagle.census import Unit
-from wayward_eagle.cursors import CursorIndex, source_text
-from wayward_eagle.streamguards import Guards
+from c_clearly.census import Unit
+from c_clearly.cursors import CursorIndex, source_text
+from c_clearly.streamguards import Guards
 
 
 def scan(tmp_path, body):

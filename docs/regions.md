@@ -4,10 +4,10 @@ Run the pass on a completed translation with its own headers. Use a separate
 destination and compare observable output and linked size before adopting it.
 
 ```sh
-wayward-eagle regions player.c -I include -o candidate.c
+c-clearly regions player.c -I include -o candidate.c
 ```
 
-Python callers can pass a parsed unit to `wayward_eagle.c.regions.rewrite`.
+Python callers can pass a parsed unit to `c_clearly.c.regions.rewrite`.
 It returns source bytes. The ordinary `reduce` command is independent.
 
 ## Transformations

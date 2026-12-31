@@ -3,8 +3,8 @@
 import pytest
 
 from conftest import behaves, steady
-from wayward_eagle import c
-from wayward_eagle.c import driver, extract
+from c_clearly import c
+from c_clearly.c import driver, extract
 
 
 def test_rectangular_calls(tmp_path):

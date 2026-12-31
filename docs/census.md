@@ -1,13 +1,13 @@
 # Census
 
-`wayward-eagle census FILE.c... [-I DIR] [-j N] [--json]` lists each readability defect of
+`c-clearly census FILE.c... [-I DIR] [-j N] [--json]` lists each readability defect of
 each C file as a site `(class, function, line, detail)`, and counts sites per class. `--json`
 gives, per file, `sites`, `counts` (every class), `complexity` (each function's cognitive
 complexity), `locals` (each function's number of automatic local variables, parameters
 and `static` or `extern` locals aside), `lines` and `statements` (each function's, by
 [size](#size)), `names` (`opaque` and `declared`: the distinct identifiers the file names,
 by [`opaque-name`](#opaque-name)) and `reasons` (each function's definitions of automatic
-variables by [reason](#locals-by-reason)). In Python, `wayward_eagle.census.census(path, include)`
+variables by [reason](#locals-by-reason)). In Python, `c_clearly.census.census(path, include)`
 returns a `Report` (`sites`, `complexity`, `locals`, `lines`, `statements`, `names`,
 `reasons`, `counts()`);
 `census_all(paths, include)` runs files in parallel.
@@ -30,7 +30,7 @@ the codebook has no such issue.
 
 | Class | Engine | Check | Issue | Ref. |
 |---|---|---|---|---|
-| `cognitive-complexity` | AST | `wayward_eagle.c.query.cognitive`, SonarSource's rules as clang-tidy's `readability-function-cognitive-complexity` counts them (`tools/cognitive_check.py` compares the two); one site per function above zero, at its name, its score the detail | control flow too complex to follow (a metric, not an issue) | C7 |
+| `cognitive-complexity` | AST | `c_clearly.c.query.cognitive`, SonarSource's rules as clang-tidy's `readability-function-cognitive-complexity` counts them (`tools/cognitive_check.py` compares the two); one site per function above zero, at its name, its score the detail | control flow too complex to follow (a metric, not an issue) | C7 |
 | `branch-clone` | clang-tidy | `bugprone-branch-clone` | extraneous code: identical branches | C2.a |
 | `redundant-cast` | clang-tidy | `readability-redundant-casting` | extraneous typecast | C3.a |
 | `redundant-expression` | clang-tidy | `misc-redundant-expression` | extraneous code: an expression with a known value | C2.a |
@@ -59,7 +59,7 @@ the codebook has no such issue.
 
 
 The checks of `opaque-name`, `raw-memory`, `raw-hardware`, `label-after-jump` and
-[size](#size) are `wayward_eagle.legible`.
+[size](#size) are `c_clearly.legible`.
 
 ### `common-arm-statements`
 
@@ -337,7 +337,7 @@ variables and expanded symbols beyond memory blocks and raw addresses.
 
 ## Dataflow
 
-`wayward_eagle.c.flow` holds the control flow and dataflow `copy-variable` and `edge-copy`
+`c_clearly.c.flow` holds the control flow and dataflow `copy-variable` and `edge-copy`
 read, for any analysis of a function body:
 
 | API | Result |
@@ -355,7 +355,7 @@ may store and kills no definition.
 
 ## Ratchet
 
-The `wayward-census` adapter of
+The `c-clearly-census` adapter of
 [virtuous-cycles](https://github.com/anarkiwi/virtuous-cycles) (installed separately:
 `pip install git+https://github.com/anarkiwi/virtuous-cycles`) holds site counts to budgets
 that only tighten:
@@ -363,7 +363,7 @@ that only tighten:
 ```toml
 [[metric]]
 name = "census"
-adapter = "wayward-census"
+adapter = "c-clearly-census"
 budget = "budgets/census.json"
 [metric.options]
 files = ["out/census/*.c"]
@@ -400,8 +400,8 @@ Use the same translation unit and call summaries as the census. Each charge
 refers directly to a node in the parsed function.
 
 ```python
-from wayward_eagle.attribution import charges
-from wayward_eagle.census import Unit
+from c_clearly.attribution import charges
+from c_clearly.census import Unit
 
 unit = Unit("lift.c")
 for function in unit.functions:
@@ -436,7 +436,7 @@ literal values, deeper operands and types. Matching shapes alone establish
 neither semantic equivalence nor safe substitution. Expansion locations can
 coincide within macros, so retain the node when distinguishing occurrences.
 
-`wayward_eagle.attribution.graph(flow)` exports one function as JSON-ready
+`c_clearly.attribution.graph(flow)` exports one function as JSON-ready
 data. Syntax node IDs index `syntax` in body preorder. Vertex IDs index
 `vertices`, including entry, exit and joins. Both are local to that graph.
 Source spans use half-open byte offsets at expansion locations where available.

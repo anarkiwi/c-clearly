@@ -1,7 +1,7 @@
-"""Forward gotos sunk into the paths falling to their label (:mod:`wayward_eagle.c.sink`)."""
+"""Forward gotos sunk into the paths falling to their label (:mod:`c_clearly.c.sink`)."""
 
 from conftest import behaves, deep
-from wayward_eagle.c import sink, stmt
+from c_clearly.c import sink, stmt
 
 
 def test_a_goto_past_one_statement_guards_it(cc):

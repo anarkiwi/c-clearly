@@ -1,8 +1,8 @@
 """Pieces named by a caller's callback."""
 
 from conftest import HEAD, deep, strict
-from wayward_eagle.c import prototypes, reduce_function, render
-from wayward_eagle.c.query import walk
+from c_clearly.c import prototypes, reduce_function, render
+from c_clearly.c.query import walk
 
 SRC = (
     "void f(void) { if (c0) { "

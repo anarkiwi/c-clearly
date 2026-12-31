@@ -3,8 +3,8 @@
 import pytest
 
 from conftest import steady
-from wayward_eagle import c
-from wayward_eagle.c import macro_regions, partition, passes, query
+from c_clearly import c
+from c_clearly.c import macro_regions, partition, passes, query
 
 
 def _slices(source):

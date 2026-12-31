@@ -3,9 +3,9 @@
 from pycparser import c_ast
 
 from conftest import LOCAL
-from wayward_eagle.c import extract as ex
-from wayward_eagle.c import reduce as r
-from wayward_eagle.c import stmt
+from c_clearly.c import extract as ex
+from c_clearly.c import reduce as r
+from c_clearly.c import stmt
 
 BODY = """
     if (p) { x(); if (q) { goto a; } y(); }

@@ -3,9 +3,9 @@
 import pytest
 
 from conftest import behaves
-from wayward_eagle.c import front, printer, reduce
-from wayward_eagle.c.flow import Analysis
-from wayward_eagle.c.halves import recovered
+from c_clearly.c import front, printer, reduce
+from c_clearly.c.flow import Analysis
+from c_clearly.c.halves import recovered
 
 HEAD = """
 struct Pair {uint8_t first, second;};

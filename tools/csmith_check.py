@@ -134,7 +134,7 @@ def check(seed, work, include, args):
 def reduced_run(want, work, include, args):
     """Reduce, build and compare against the successful original run."""
     code, _, err = run(
-        ["wayward-eagle", "reduce", "orig.c", "-I", include, "-o", "reduced.c"],
+        ["c-clearly", "reduce", "orig.c", "-I", include, "-o", "reduced.c"],
         args.reduce_timeout,
         work,
     )

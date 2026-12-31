@@ -4,7 +4,7 @@ import pytest
 from pycparser import c_ast
 
 from conftest import LOCAL, behaves, reduced
-from wayward_eagle.c import lockstep
+from c_clearly.c import lockstep
 
 U8 = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["uint8_t"]))
 U16 = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["uint16_t"]))

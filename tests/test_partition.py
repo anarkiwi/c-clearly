@@ -3,7 +3,7 @@
 import pytest
 
 from conftest import behaves, steady
-from wayward_eagle import c
+from c_clearly import c
 
 
 def test_alias_and_array(tmp_path):

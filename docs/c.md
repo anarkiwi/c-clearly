@@ -1,6 +1,6 @@
 # C layer
 
-`wayward_eagle.c` reads a C file through clang and holds it as pycparser's
+`c_clearly.c` reads a C file through clang and holds it as pycparser's
 [`c_ast`](https://github.com/eliben/pycparser), with clang's semantics in a side table.
 The census, the reducer and other C-reading tools share it.
 
@@ -15,7 +15,7 @@ The census, the reducer and other C-reading tools share it.
 ## clang
 
 The pinned `ziglang` wheel (`ziglang==0.17.1`) bundles clang 22. It runs as `zig clang`
-(`wayward_eagle.c.command(target)`):
+(`c_clearly.c.command(target)`):
 
 - `-resource-dir` is the wheel's `lib`, which holds clang's builtin headers;
 - `--target=<machine>-linux-gnu` (`HOST`), so system headers resolve as they do for the
@@ -29,7 +29,7 @@ runs. A file clang rejects raises `CError`.
 ## Units
 
 ```python
-from wayward_eagle import c
+from c_clearly import c
 
 unit = c.load("tune.c", include=["inc"], args=["-DX=1"], target=c.HOST)
 unit.ast        # c_ast.FileAST of the declarations the main file spells
@@ -87,7 +87,7 @@ bytes).
 
 ## Queries
 
-`wayward_eagle.c` (from `wayward_eagle.c.query`) works on bare `c_ast`; given a unit,
+`c_clearly.c` (from `c_clearly.c.query`) works on bare `c_ast`; given a unit,
 equality uses clang's declarations and types.
 
 | Query | Result |
@@ -105,7 +105,7 @@ equality uses clang's declarations and types.
 
 ```python
 from pycparser import c_ast
-from wayward_eagle import c
+from c_clearly import c
 
 unit = c.load("tune.c", include=["inc"])
 for f in unit.functions:
@@ -142,7 +142,7 @@ formatter alone. `printer.render_each(groups, macros=None)` is `render` of each 
 
 ## Reducing
 
-`wayward-eagle reduce --pass-stats input.c -o reduced.c` emits a JSON
+`c-clearly reduce --pass-stats input.c -o reduced.c` emits a JSON
 record on standard error for each input. The `passes` object includes
 run counts, inclusive elapsed nanoseconds, skips, analysis builds and
 invalidations, and extraction candidates and selections where applicable.
@@ -151,7 +151,7 @@ regions and distinguish macro, directive and other safety rejections.
 The `allocate` counters track combinations pruned by budget or cost
 and report accepted allocations and fallbacks. Nested times overlap.
 The Python equivalent is `with passes.profile() as stats:`
-around `reduce_unit`, importing `passes` from `wayward_eagle.c`.
+around `reduce_unit`, importing `passes` from `c_clearly.c`.
 
 See [source-derived reduction](source-reduction.md) for generated C input, API migration, use-site queries and cache lifetimes.
 
@@ -166,7 +166,7 @@ names of file-scope objects and functions `fd` may mention to their declarators 
 again](rewrites.md#finishing); `name(parent, piece)`, when given, names each
 `static` piece (`parent` the name of `fd`, `piece` its `FuncDef`, statements of which keep
 the `coord` of those they were rebuilt from), a name that is no identifier, is taken or is
-None keeping the piece's own (`wayward_eagle.c.naming`); `volatile` names variables (and
+None keeping the piece's own (`c_clearly.c.naming`); `volatile` names variables (and
 typedefs and tags, `struct S`) whose accesses are volatile beyond those `fd`'s declarations
 and `outer` spell so, each access to which every rewrite keeps. `fd` needs no unit: types
 come from its declarations (locals may be declared without initializers anywhere in the
@@ -200,8 +200,8 @@ name (a global it also reads, an outer local or a parameter), or when it holds a
 `c_ast` has no node for that a macro spells.
 
 ```
-wayward-eagle reduce FILE.c [-o OUT.c] [-I DIR] [--status-type T] [--no-carries] [--no-recut]
-wayward-eagle reduce FILE.c... --out-dir DIR [-j JOBS] [-I DIR]
+c-clearly reduce FILE.c [-o OUT.c] [-I DIR] [--status-type T] [--no-carries] [--no-recut]
+c-clearly reduce FILE.c... --out-dir DIR [-j JOBS] [-I DIR]
 ```
 
 Batch workers reuse the type cache. Give each input a unique basename and a
@@ -213,24 +213,24 @@ Modules the reducer is built from, each over bare `c_ast`:
 
 | Module | What |
 |---|---|
-| `wayward_eagle.c.stmt` | the statement-list API: a body as nested statement lists (`block`, `braced`, `children`, `rebuild`, `remap`, `swap`, `dropped`, `heads`, `reheaded`, `guarded`), what they read and write (`names_in`, `reads_in`, `writes`, `own`, `assigned_first`, `unassigned`, `order`), jumps (`ends_in_jump`, `is_jump`), `cost`, and builders (`iff`, `negate`, `call`, `returning`) |
-| `wayward_eagle.c.volatiles` | which variables are volatile (`named`, `touches`, `involves`, `kinds`, `unit_names`), within the `scope` `reduce_function` opens; every rewrite asks before dropping, moving or passing an access |
-| `wayward_eagle.c.listflow` | the control flow graph of a statement list, keyed by statement position; liveness, available copies (of variables and integer constants), reachability; copy propagation, dead stores and unreached statements dropped |
-| `wayward_eagle.c.fold` | single-use temporaries folded into their use: what expressions read, store and change (`facts`, `clash`), integer types and value ranges of expressions (`Types`, `Bound`), the fold (`Folder`, `folded`) |
-| `wayward_eagle.c.carry` | add-with-carry chains as exact `uint16_t` sums (`Carrier`, `carried`) |
-| `wayward_eagle.c.ints` | C integer arithmetic of constants and typed variables with a 16-bit or a 32-bit `int` |
-| `wayward_eagle.c.refine` | the readability rewrites ([refinement](rewrites.md#refinement)) |
-| `wayward_eagle.c.split` | an `if` testing a comma under `&&` as statements under the first test (`split`, `parts`) |
-| `wayward_eagle.c.undo` | a step at the end of an `if` arm undone straight after the `if`, both dropped (`undone`, `step`, `safe`) |
-| `wayward_eagle.c.ranges` | byte tests narrowed by the test of the same byte enclosing them (`ranged`, `simplest`) |
-| `wayward_eagle.c.cases` | adjacent `switch` arms of one body ending in a jump merged (`cased`, `merged`) |
-| `wayward_eagle.c.finish` | the last rewrites of each piece, in order (`finished`, [finishing](rewrites.md#finishing)) |
-| `wayward_eagle.c.derive` | piece parameters computed from the others a piece takes ([derived parameters](rewrites.md#preparing-and-finishing)) |
-| `wayward_eagle.c.naming` | pieces renamed by the caller's `name` callback |
-| `wayward_eagle.c.extract` | blocks cut into functions of their own while a function is too complex or too long (`extracted`, `Piece`), and ends left by one arm first (`ending`) |
-| `wayward_eagle.c.consts` | constant arguments of pieces substituted, inlined or specialised per value (`specialised`) |
-| `wayward_eagle.c.recut` | revisit labelled and high-complexity functions (`recut`) |
-| `wayward_eagle.c.lockstep` | counters a `for` steps in lockstep folded into one (`lockstepped`) |
-| `wayward_eagle.c.sink`, `wayward_eagle.c.joins`, `wayward_eagle.c.retarget`, `wayward_eagle.c.outline` | forward gotos as structure: tails sunk onto the paths falling to a label (`sunk`), gotos by their reaching condition (`rejoined`), gotos moved before a copy that already holds (`retargeted`), tails outlined into a function (`outlined`) |
-| `wayward_eagle.c.argue`, `wayward_eagle.c.returns`, `wayward_eagle.c.shifts` | stores folded into the tail call after them (`argued`), a value stored in every arm returned from each (`returned`), byte sign tests' shifts as `asr8` and its definition (`shifted`, `HELPERS`) |
-| `wayward_eagle.c.model`, `wayward_eagle.c.spelling` | integer data models as clang evaluates them for a target; how the source spells what clang parsed (macros, the standard, parameter lists) |
+| `c_clearly.c.stmt` | the statement-list API: a body as nested statement lists (`block`, `braced`, `children`, `rebuild`, `remap`, `swap`, `dropped`, `heads`, `reheaded`, `guarded`), what they read and write (`names_in`, `reads_in`, `writes`, `own`, `assigned_first`, `unassigned`, `order`), jumps (`ends_in_jump`, `is_jump`), `cost`, and builders (`iff`, `negate`, `call`, `returning`) |
+| `c_clearly.c.volatiles` | which variables are volatile (`named`, `touches`, `involves`, `kinds`, `unit_names`), within the `scope` `reduce_function` opens; every rewrite asks before dropping, moving or passing an access |
+| `c_clearly.c.listflow` | the control flow graph of a statement list, keyed by statement position; liveness, available copies (of variables and integer constants), reachability; copy propagation, dead stores and unreached statements dropped |
+| `c_clearly.c.fold` | single-use temporaries folded into their use: what expressions read, store and change (`facts`, `clash`), integer types and value ranges of expressions (`Types`, `Bound`), the fold (`Folder`, `folded`) |
+| `c_clearly.c.carry` | add-with-carry chains as exact `uint16_t` sums (`Carrier`, `carried`) |
+| `c_clearly.c.ints` | C integer arithmetic of constants and typed variables with a 16-bit or a 32-bit `int` |
+| `c_clearly.c.refine` | the readability rewrites ([refinement](rewrites.md#refinement)) |
+| `c_clearly.c.split` | an `if` testing a comma under `&&` as statements under the first test (`split`, `parts`) |
+| `c_clearly.c.undo` | a step at the end of an `if` arm undone straight after the `if`, both dropped (`undone`, `step`, `safe`) |
+| `c_clearly.c.ranges` | byte tests narrowed by the test of the same byte enclosing them (`ranged`, `simplest`) |
+| `c_clearly.c.cases` | adjacent `switch` arms of one body ending in a jump merged (`cased`, `merged`) |
+| `c_clearly.c.finish` | the last rewrites of each piece, in order (`finished`, [finishing](rewrites.md#finishing)) |
+| `c_clearly.c.derive` | piece parameters computed from the others a piece takes ([derived parameters](rewrites.md#preparing-and-finishing)) |
+| `c_clearly.c.naming` | pieces renamed by the caller's `name` callback |
+| `c_clearly.c.extract` | blocks cut into functions of their own while a function is too complex or too long (`extracted`, `Piece`), and ends left by one arm first (`ending`) |
+| `c_clearly.c.consts` | constant arguments of pieces substituted, inlined or specialised per value (`specialised`) |
+| `c_clearly.c.recut` | revisit labelled and high-complexity functions (`recut`) |
+| `c_clearly.c.lockstep` | counters a `for` steps in lockstep folded into one (`lockstepped`) |
+| `c_clearly.c.sink`, `c_clearly.c.joins`, `c_clearly.c.retarget`, `c_clearly.c.outline` | forward gotos as structure: tails sunk onto the paths falling to a label (`sunk`), gotos by their reaching condition (`rejoined`), gotos moved before a copy that already holds (`retargeted`), tails outlined into a function (`outlined`) |
+| `c_clearly.c.argue`, `c_clearly.c.returns`, `c_clearly.c.shifts` | stores folded into the tail call after them (`argued`), a value stored in every arm returned from each (`returned`), byte sign tests' shifts as `asr8` and its definition (`shifted`, `HELPERS`) |
+| `c_clearly.c.model`, `c_clearly.c.spelling` | integer data models as clang evaluates them for a target; how the source spells what clang parsed (macros, the standard, parameter lists) |

@@ -1,9 +1,9 @@
 """Legal entries and exit targets of extracted switch arms."""
 
 from conftest import DRIVER, HEAD, run, steady
-from wayward_eagle import c
-from wayward_eagle.c import partition, passes, planner, source
-from wayward_eagle.c.flow import Analysis
+from c_clearly import c
+from c_clearly.c import partition, passes, planner, source
+from c_clearly.c.flow import Analysis
 
 # pylint: disable=protected-access
 

@@ -1,4 +1,4 @@
-# PyPI trusted publishing: repo anarkiwi/wayward-eagle, workflow publish.yml, environment pypi.
+# PyPI trusted publishing: repo anarkiwi/c-clearly, workflow publish.yml, environment pypi.
 name: Publish
 
 on:

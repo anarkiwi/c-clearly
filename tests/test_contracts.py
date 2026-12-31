@@ -3,7 +3,7 @@
 import pytest
 
 from conftest import DRIVER, run, strict
-from wayward_eagle.c import contracts
+from c_clearly.c import contracts
 
 
 def rewritten(unit, *names):

@@ -5,8 +5,8 @@ import json
 import pytest
 
 from conftest import steady
-from wayward_eagle import c, cli
-from wayward_eagle.c import partition, passes, planner
+from c_clearly import c, cli
+from c_clearly.c import partition, passes, planner
 
 # pylint: disable=protected-access
 

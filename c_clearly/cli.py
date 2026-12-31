@@ -19,7 +19,7 @@ from .census import READERS, Unit, census_all
 
 
 def _arguments(argv):
-    ap = argparse.ArgumentParser(prog="wayward-eagle")
+    ap = argparse.ArgumentParser(prog="c-clearly")
     sub = ap.add_subparsers(dest="command", required=True)
     cur = sub.add_parser("cursors", help="identify persistent indexed advances and resets")
     cur.add_argument("files", nargs="+", metavar="FILE.c")

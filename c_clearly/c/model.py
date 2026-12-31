@@ -75,7 +75,7 @@ def sized(bits, signed):
 
 
 def width(types, typ):
-    """The ``Int`` of :class:`~wayward_eagle.c.Type` ``typ`` in ``types``, None for a type no
+    """The ``Int`` of :class:`~c_clearly.c.Type` ``typ`` in ``types``, None for a type no
     integer."""
     if typ is None:
         return None

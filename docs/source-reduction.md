@@ -92,7 +92,7 @@ is `"<stdin>"`) and accepts the same include paths, flags and target as
 when the filename itself matters.
 
 ```python
-from wayward_eagle import c
+from c_clearly import c
 
 unit = c.load_source("int f(int x) { if (x) return 7; else return 3; }",
                      args=["-std=c11"], target=c.HOST)

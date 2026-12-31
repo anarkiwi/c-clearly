@@ -1,6 +1,6 @@
 """Rewrites of a C function (a ``c_ast.FuncDef``) that lower its cognitive complexity and keep
 what it does: sections, tails, early exits, flattened arms and extracted blocks
-(docs/rewrites.md), over the statement lists of :mod:`wayward_eagle.c.stmt`."""
+(docs/rewrites.md), over the statement lists of :mod:`c_clearly.c.stmt`."""
 
 from __future__ import annotations
 
@@ -286,7 +286,7 @@ class Unsupported(ValueError):
 
 
 def _normal(items, types):  # pylint: disable=too-many-branches
-    """``items`` in the form of :mod:`wayward_eagle.c.stmt`, each local declaration an
+    """``items`` in the form of :mod:`c_clearly.c.stmt`, each local declaration an
     assignment (its type in ``types``), braces around plain blocks dropped."""
     out = []
     for st in items:
@@ -690,7 +690,7 @@ def _shared(pieces, seen):
 
 
 def _carried(pieces, types, stops, context):
-    """``pieces`` with add-with-carry chains rewritten (:func:`~wayward_eagle.c.carry.carried`),
+    """``pieces`` with add-with-carry chains rewritten (:func:`~c_clearly.c.carry.carried`),
     widening only locals one piece alone mentions and none takes, then folded again."""
     fd, status, outer = context
     seen = [names_in(p.items) for p in pieces]
@@ -712,7 +712,7 @@ def _returned(fd, piece, types, status):
 
 def declarators(unit):
     """``{name: declarator}`` of the objects and functions ``unit`` (a ``c_ast.FileAST`` or
-    :class:`~wayward_eagle.c.Unit`) declares at file scope, as :func:`reduce_function`'s
+    :class:`~c_clearly.c.Unit`) declares at file scope, as :func:`reduce_function`'s
     ``outer`` takes them."""
     ast = getattr(unit, "ast", unit)
     out = {}
@@ -810,7 +810,7 @@ def _rejoined(items, join):
 def _moved(items, join, inner):
     """Whether status piece body ``items`` running ``join`` (its first ``inner`` statements
     the site's own list's, the rest kept by its caller for other paths) at each ``return 0``
-    puts no statement of code (not :func:`~wayward_eagle.c.stmt.is_site`) in two places."""
+    puts no statement of code (not :func:`~c_clearly.c.stmt.is_site`) in two places."""
     goes = sum(_code(n) == 0 for st in items for n in q.walk(st))
     return not goes or all(map(is_site, join if goes > 1 else join[inner:]))
 
@@ -965,7 +965,7 @@ def _planned(transform, analysis, taken, carries):
 
 
 def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
-    """The C text of :class:`~wayward_eagle.c.Unit` ``unit`` with each function definition
+    """The C text of :class:`~c_clearly.c.Unit` ``unit`` with each function definition
     (of the names ``functions``, all when None) reduced (:func:`reduce_function`) in place,
     each :data:`~.shifts.HELPERS` defined with the first that calls it, the rest of the file
     as written: its bytes that are not UTF-8 are held as :data:`BYTES` holds them."""

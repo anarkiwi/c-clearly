@@ -305,7 +305,7 @@ def names(n):
 
 def casts(n, unit, implicit=False):
     """``(node, kind, from, to)`` of each cast in ``n``, clang's cast kind and the
-    :class:`~wayward_eagle.c.Type` converted from and to: its explicit casts, or with
+    :class:`~c_clearly.c.Type` converted from and to: its explicit casts, or with
     ``implicit`` the conversions clang applies to each node's value too."""
     out = []
     for c in walk(n):

@@ -3,7 +3,7 @@
 import pytest
 
 from conftest import behaves
-from wayward_eagle import c
+from c_clearly import c
 
 
 def _edit(body, prefix="", args=()):

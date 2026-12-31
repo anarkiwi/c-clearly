@@ -24,7 +24,7 @@ def finished(items, void, types, stops=None, typed=(None, None)):
     """Statements ``items`` of a function (returning nothing when ``void``) after the last
     rewrites, in the order docs/rewrites.md gives them (*Finishing*); ``types`` the
     variables' type trees, ``stops`` noreturn calls, ``typed`` the type tree the function
-    returns and ``outer`` as :func:`~wayward_eagle.c.fold.folded` takes them."""
+    returns and ``outer`` as :func:`~c_clearly.c.fold.folded` takes them."""
     local = set(types)
     items = reachable(
         lockstepped(Rotation(types, stops)(refined(items, local)), types, stops), stops

@@ -1,9 +1,9 @@
 """A value stored on every path and returned, returned from each arm."""
 
 from conftest import LOCALS, behaves
-from wayward_eagle.c import reduce as r
-from wayward_eagle.c import stmt
-from wayward_eagle.c.returns import returned
+from c_clearly.c import reduce as r
+from c_clearly.c import stmt
+from c_clearly.c.returns import returned
 
 
 def typed(cc, body, locals_=LOCALS):

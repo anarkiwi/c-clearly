@@ -4,8 +4,8 @@ import pytest
 from pycparser import c_ast
 
 from conftest import behaves, steady
-from wayward_eagle import c
-from wayward_eagle.c import passes
+from c_clearly import c
+from c_clearly.c import passes
 
 
 @pytest.mark.parametrize("jump", ["break", "continue", "goto done"])

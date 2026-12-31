@@ -3,8 +3,8 @@
 import pytest
 
 from conftest import run, trace
-from wayward_eagle import c
-from wayward_eagle.c import flatten, flow, source
+from c_clearly import c
+from c_clearly.c import flatten, flow, source
 
 
 def _change(src, flags=()):

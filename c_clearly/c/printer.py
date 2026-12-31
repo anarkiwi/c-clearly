@@ -46,7 +46,7 @@ class Generator(c_generator.CGenerator):
     """pycparser's C generator printing attributes as GNU ``__attribute__((...))``, each node
     of ``macros`` (``{node: name}``, as :attr:`Unit.macros` holds) as its macro's name, a
     ``#line`` marker before each statement of ``lines`` (``{node: (line, file)}``), a
-    computed ``goto`` and each :class:`~wayward_eagle.c.front.Opaque` node as its text."""
+    computed ``goto`` and each :class:`~c_clearly.c.front.Opaque` node as its text."""
 
     def __init__(self, macros=None, lines=None):
         super().__init__(reduce_parentheses=True)
@@ -157,7 +157,7 @@ def render(nodes, macros=None, lines=None, style=STYLE):
 
 
 #: The line between the texts :func:`render_each` lays out in one run.
-SEAM = "\n/* wayward-eagle: seam */\n"
+SEAM = "\n/* c-clearly: seam */\n"
 
 
 def render_each(groups, macros=None, style=STYLE):
