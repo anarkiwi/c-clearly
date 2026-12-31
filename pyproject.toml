@@ -61,4 +61,4 @@ strict-roots = true
 strict-reasons = true
 
 [tool.pysayme.allow]
-"tools/join_refusals.py:_arm -> c_clearly/c/joins.py:_Joiner._ends" = "a mirror of the joiner's checks that names which one holds, where the joiner only refuses"
+"c_clearly/c/joins.py:_Joiner._ends -> tools/join_refusals.py:_arm" = "a mirror of the joiner's checks that names which one holds, where the joiner only refuses"
