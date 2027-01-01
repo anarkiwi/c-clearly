@@ -1,13 +1,13 @@
 """Share generated runtime guards on GCC and clang with the parsed header configuration."""
 
 from collections import defaultdict
-import re
 from typing import NamedTuple
 
 from pycparser import c_ast as c
 
 from . import fixedguard, query as q
 from .front import Opaque
+from .lexemes import parenthesized, tokens
 from .model import INTEGERS
 from .stmt import fresh
 
@@ -66,10 +66,8 @@ def _call(unit, guard):
     if len(args) != 1 or not isinstance(args[0], c.Constant) or args[0].type != "int":
         return None
     reason = unit.source(args[0])
-    if not reason or not re.fullmatch(
-        r"\{\s*" + re.escape(q.callee(call)) + r"\s*\(\s*" + re.escape(reason) + r"\s*\)\s*;\s*\}",
-        unit.source(arm) or "",
-    ):
+    spelled = tokens((unit.source(arm) or "").encode())
+    if not reason or spelled != tokens(f"{{{q.callee(call)}({reason});}}".encode()):
         return None
     return unit.info(call).ref, reason
 
@@ -89,13 +87,13 @@ def _sites(unit, fd, signatures):
         a, b = first.offset, last.offset + last.toklen
         if any(a < end and start < b for start, end, _ in guards):
             continue
-        head = unit.text[a : unit.range(node.iftrue)[0].offset].decode()
-        match = re.fullmatch(r"if\s*(\(.*\))\s*", head, re.S)
-        if not match or "/*" in head or "//" in head:
+        head = unit.text[a : unit.range(node.iftrue)[0].offset]
+        condition = parenthesized(head)
+        if not condition or b"/*" in head or b"//" in head:
             continue
         if any(isinstance(n, (Opaque, c.Goto, c.Label)) for n in q.walk(node.cond)):
             continue
-        yield call[0], Site(fd, a, b, match[1], call[1])
+        yield call[0], Site(fd, a, b, condition.decode(), call[1])
 
 
 def _helper(name, callee, typ, taken):

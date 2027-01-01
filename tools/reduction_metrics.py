@@ -21,7 +21,7 @@ import perf
 from c_clearly import c, census
 from c_clearly.c.query import cognitive_parts
 from c_clearly.c.reduce import BYTES
-from c_clearly.c.spelling import comments
+from c_clearly.c.lexemes import comments
 
 
 def breakdown(fd):
@@ -65,7 +65,7 @@ def metrics(path, flags, unit):
 
 def changes(row, paths):
     """Count lost comments and new functions."""
-    before, after = (Counter(m.group() for m in comments(p.read_bytes())) for p in paths)
+    before, after = (Counter(m.text for m in comments(p.read_bytes())) for p in paths)
     functions = row["after"]["functions"]
     helpers = functions.keys() - row["before"]["functions"].keys()
     row.update(

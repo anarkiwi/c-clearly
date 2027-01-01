@@ -2,23 +2,19 @@
 ``load volatile``, ``store volatile`` and volatile ``llvm.mem*`` call of clang's textual IR
 into a call that logs it through ``__vlog`` (``volatile_trace.c``) and then does it."""
 
-import re
 import sys
 
 from llvm_irbridge.llvm import operands, split_type
 
-LOAD = re.compile(r"^(\s*)(%[-\w.$]+) = load volatile (.*)$")
-STORE = re.compile(r"^(\s*)store volatile (.*)$")
-MEM = re.compile(r"^(\s*)(?:tail )?call void @llvm\.(memcpy|memmove|memset)\.[\w.]+\((.*)\)(.*)$")
+LOAD, STORE, INTRINSIC = " = load volatile ", "store volatile ", "call void @llvm."
 MEM_OPS = {"memcpy": 2, "memmove": 3, "memset": 4}
 
 
 def bits(typ, val):
     """IR lines computing ``%b``, the ``i64`` logged for value ``val`` of ``typ``, and ``%b``'s
     spelling (a constant when no line is needed)."""
-    m = re.fullmatch(r"i(\d+)", typ)
-    if m:
-        n = int(m.group(1))
+    if typ.startswith("i") and typ[1:].isdecimal():
+        n = int(typ[1:])
         if n == 64:
             return [], val
         return [f"  %b = {'zext' if n < 64 else 'trunc'} {typ} {val} to i64"], "%b"
@@ -83,28 +79,26 @@ def _align(parts):
     return next((p for p in parts if p.startswith("align ")), "")
 
 
-def _load(m, helpers):
+def _load(indent, res, rest, helpers):
     """A ``load volatile`` as a call of its logging helper."""
-    indent, res, rest = m.groups()
     parts = operands(rest)
     load, _ = helpers.access(parts[0], _align(parts))
     return [f"{indent}{res} = call {parts[0]} {load}({parts[1]})"]
 
 
-def _store(m, helpers):
+def _store(indent, rest, helpers):
     """A ``store volatile`` as a call of its logging helper."""
-    indent, rest = m.groups()
     parts = operands(rest)
     typ, val = split_type(parts[0])
     _, store = helpers.access(typ, _align(parts))
     return [f"{indent}call void {store}({typ} {val}, {parts[1]})"]
 
 
-def _mem(m, helpers, line):
+def _mem(line, name, size, helpers):
     """A volatile ``llvm.mem*`` call, its size logged first."""
-    indent, op = m.group(1), MEM_OPS[m.group(2)]
-    size_t, size = split_type(operands(m.group(3))[2])
-    tag = helpers.tag(m.group(2))
+    indent, op = line[: len(line) - len(line.lstrip())], MEM_OPS[name]
+    size_t, size = split_type(size)
+    tag = helpers.tag(name)
     if size_t != "i64":
         wide = f"%__vsz.{helpers.fresh()}"
         return [
@@ -117,15 +111,19 @@ def _mem(m, helpers, line):
 
 def rewrite(line, helpers):
     """``line`` with its volatile access logged, as one or more lines."""
-    m = LOAD.match(line)
-    if m:
-        return _load(m, helpers)
-    m = STORE.match(line)
-    if m:
-        return _store(m, helpers)
-    m = MEM.match(line)
-    if m and operands(m.group(3))[-1].endswith("true"):
-        return _mem(m, helpers, line)
+    body = line.lstrip()
+    indent = line[: len(line) - len(body)]
+    res, loads, rest = body.partition(LOAD)
+    if loads and res.startswith("%") and " " not in res:
+        return _load(indent, res, rest, helpers)
+    if body.startswith(STORE):
+        return _store(indent, body.removeprefix(STORE), helpers)
+    call = body.removeprefix("tail ")
+    name, _, rest = call.removeprefix(INTRINSIC).partition(".")
+    if call.startswith(INTRINSIC) and name in MEM_OPS:
+        args = operands(rest.partition("(")[2].rpartition(")")[0])
+        if args[-1].endswith("true"):
+            return _mem(line, name, args[2], helpers)
     return [line]
 
 

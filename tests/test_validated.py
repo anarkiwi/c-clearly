@@ -3,7 +3,7 @@
 import pytest
 
 from c_clearly import c, census, cli
-from c_clearly.c import source, spelling
+from c_clearly.c import lexemes, source
 
 
 def test_prototype_attribute():
@@ -65,7 +65,9 @@ def test_function_macro(tmp_path):
 def test_literal_comments():
     """Distinguish delimiters in escaped literals and opaque comment bytes."""
     src = rb"""char c='"'; char *s="hello\"//"; /* note */ // tail"""
-    assert [m.group() for m in spelling.comments(src)] == [b"/* note */", b"// tail"]
+    assert [m.text for m in lexemes.comments(src)] == [b"/* note */", b"// tail"]
+    assert not list(lexemes.comments(b"/* open")) and not list(lexemes.comments(b"/*/"))
+    assert [m.text for m in lexemes.comments(b"' /* kept */")] == [b"/* kept */"]
 
 
 def test_loop_growth():

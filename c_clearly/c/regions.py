@@ -1,6 +1,5 @@
 """Outline independent control regions of generated C without expanding its macros."""
 
-import re
 from typing import NamedTuple
 
 from pycparser import c_ast as c
@@ -9,6 +8,7 @@ from . import contracts, query as q
 from .fixedguard import edits as fixed
 from .flow import Analysis, solve
 from .front import Opaque
+from .lexemes import words
 from .model import INTEGERS
 from .source import indent, splice
 from .stmt import fresh
@@ -241,7 +241,7 @@ def rewrite(unit):
     """Return the generated C with closed control regions extracted."""
     if any(t in unit.text for t in (b"__LINE__", b"__COUNTER__", b"__INCLUDE_LEVEL__")):
         return unit.text
-    taken = set(re.findall(r"\b\w+\b", unit.text.decode(errors="replace")))
+    taken = set(words(unit.text.decode(errors="replace")))
     taken.update(s.name for s in unit.symbols.values())
     edits = []
     checks = contracts.edits(unit, taken)

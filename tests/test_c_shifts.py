@@ -1,7 +1,5 @@
 """Arithmetic right shifts of a byte under a test of its sign as ``asr8``."""
 
-import re
-
 import pytest
 from pycparser import c_ast
 
@@ -112,8 +110,9 @@ def test_helpers_named_in_calls(cc):
     assert not helpers(items)
 
 
-#: The definition of ``asr8`` in C text.
-DEFINED = re.compile(r"\buint8_t\s+asr8\s*\(\s*uint8_t")
+def defined(text):
+    """How often C ``text`` defines ``asr8``."""
+    return " ".join(text.split()).count("uint8_t asr8(uint8_t")
 
 
 def _sign_fn(name):
@@ -136,7 +135,7 @@ def test_reduce_function_defines_its_helpers(cc, tmp_path):
     assert not any(is_helper(f) for f in got[1:])
     assert all(d.name != "asr8" for d in prototypes(got))
     text = render(prototypes(got) + got)
-    assert len(DEFINED.findall(text)) == 1
+    assert defined(text) == 1
     assert "asr8(v1, 3)" in text
     assert strict(tmp_path / "alone.c", HEAD + text) == ""
 
@@ -150,9 +149,9 @@ def test_joined_reductions_define_helpers_once(tmp_path):
         got = reduce_function(f, {"trap"}, taken={g.decl.name for g in unit.functions})
         assert any(is_helper(g) for g in got)
         nodes += [*prototypes(got), *got]
-    assert len(DEFINED.findall(render(nodes))) == 2
+    assert defined(render(nodes)) == 2
     text = render(unique_helpers(nodes))
-    assert len(DEFINED.findall(text)) == 1
+    assert defined(text) == 1
     assert strict(tmp_path / "joined.c", HEAD + text) == ""
 
 
@@ -161,7 +160,7 @@ def test_reduce_unit_defines_helpers_once(tmp_path):
     the file compiling alone."""
     text = reduce_unit(_two(tmp_path))
     assert text.count("asr8(v1, 3)") == 4
-    assert len(DEFINED.findall(text)) == 1
+    assert defined(text) == 1
     assert strict(tmp_path / "out.c", text) == ""
 
 

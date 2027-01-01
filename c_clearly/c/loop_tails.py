@@ -160,7 +160,7 @@ def _stores(text, tails, rows):
     for i, tail in enumerate(tails):
         gap = b"\n" + indent(text, tail.span[0])
         if i:
-            rows[i].extend(m[0] for m in comments(text[slice(*tail.span)]))
+            rows[i].extend(m.text for m in comments(text[slice(*tail.span)]))
         line = gap.join(rows[i])
         yield (*tail.span, line + gap if b"//" in line else line)
 

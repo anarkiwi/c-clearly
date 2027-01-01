@@ -1,6 +1,5 @@
 """Byte edits for independent control regions that retain lexical scopes."""
 
-import re
 from collections import defaultdict
 
 from pycparser import c_ast as c
@@ -12,7 +11,7 @@ from .source import conditional as _conditional, literal_span as _span
 from .source import indent, plain_body, reserved, splice
 from .stmt import fresh
 from .front import Opaque
-from .spelling import comments
+from .lexemes import after as past, comments, directives, parenthesized, tokens, word
 
 
 def _header(unit, st):
@@ -21,16 +20,16 @@ def _header(unit, st):
     if not guard or not arm:
         return None
     head = unit.text[guard[0] : arm[0]]
-    match = re.fullmatch(rb"if\s*(\(.*\))\s*", head, re.S)
+    condition = parenthesized(head)
     if (
-        not match
+        not condition
         or _conditional(head)
         or b"{" in head
         or b"<%" in head
         or not q.outside_macros(unit, st.cond)
     ):
         return None
-    return match[1]
+    return condition
 
 
 def _else_if(unit, st):
@@ -55,9 +54,9 @@ def _else_if(unit, st):
         gap = text[lo:hi]
         at = 0
         for comment in comments(gap):
-            if gap[at : comment.start()].strip():
+            if gap[at : comment.start].strip():
                 return
-            at = comment.end()
+            at = comment.end
         if gap[at:].strip():
             return
     yield start, start + 1, b" "
@@ -89,11 +88,10 @@ def _unelse(unit, st):
         return
     gap = unit.text[left[1] : right[0]]
     for comment in comments(gap):
-        if b"\n" not in gap[comment.end() :]:
+        if b"\n" not in gap[comment.end :]:
             return
-        gap = gap[: comment.start()] + b" " * len(comment.group()) + gap[comment.end() :]
-    pattern = rb"\s*else\s*" if isinstance(st.iftrue, c.Compound) else rb"\s*;\s*else\s*"
-    if re.fullmatch(pattern, gap):
+        gap = gap[: comment.start] + b" " * len(comment.text) + gap[comment.end :]
+    if tokens(gap) == ([b"else"] if isinstance(st.iftrue, c.Compound) else [b";", b"else"]):
         pos = left[1] + gap.index(b"else")
         yield pos, pos + 4, b""
 
@@ -153,10 +151,12 @@ def _tail(unit, arm):
     ):
         return None
     span, block = _span(unit, guard), _span(unit, arm)
-    if not span or not block or not re.fullmatch(rb";\s*}", unit.text[span[1] : block[1]]):
+    if not span or not block:
         return None
-    text = unit.text[span[0] : span[1] + 1]
-    if not re.fullmatch(rb"if\s*\(\s*\w+\s*\)\s*goto\s+\w+;", text):
+    rest = unit.text[span[1] : block[1]]
+    jump = f"if ({guard.cond.name}) goto {guard.iftrue.name}".encode()
+    alone = rest.startswith(b";") and tokens(rest) == [b";", b"}"]
+    if not alone or tokens(unit.text[slice(*span)]) != tokens(jump):
         return None
     return guard, span[0], span[1] + 1
 
@@ -283,9 +283,6 @@ def _independent(unit, cond, flag):
     return True
 
 
-_SEMI = re.compile(rb"\s*;")
-
-
 def _flag_term(unit, st, flag, initial):
     if not isinstance(st, c.If) or st.iffalse:
         return None
@@ -298,13 +295,12 @@ def _flag_term(unit, st, flag, initial):
         return None
     start, end = _span(unit, st)
     if not isinstance(st.iftrue, c.Compound):
-        semi = _SEMI.match(unit.text, end)
-        if not semi:
+        end = past(unit.text, end, b";")
+        if end is None:
             return None
-        end = semi.end()
     body = unit.text[_span(unit, st.iftrue)[0] : end]
     pad = b"\n" + indent(unit.text, start)
-    notes = b"".join(m[0] + pad for m in comments(body))
+    notes = b"".join(m.text + pad for m in comments(body))
     return start, end, notes + header
 
 
@@ -312,10 +308,9 @@ def _flag_run(analysis, items, i, flag, value):
     unit = analysis.unit
     initial = unit.info(value).value
     start, end = _span(unit, value)
-    semi = _SEMI.match(unit.text, end)
-    if not semi:
+    end = past(unit.text, end, b";")
+    if end is None:
         return None
-    end = semi.end()
     terms = []
     for j in range(i + 1, len(items)):
         term = _flag_term(unit, items[j], flag, initial)
@@ -367,17 +362,15 @@ def _jump_test(unit, guard):
     if not test or not q.outside_macros(unit, jump):
         return None
     start, end = _span(unit, guard)
-    target = unit.text[_span(unit, jump)[0] : end]
-    if not re.fullmatch(rb"break|continue|goto\s+\w+", target) or not _SEMI.match(unit.text, end):
+    target = tokens(unit.text[_span(unit, jump)[0] : end])
+    named = len(target) == 2 and target[0] == b"goto" and word(target[1])
+    if not named and target not in ([b"break"], [b"continue"]) or not past(unit.text, end, b";"):
         return None
-    return b" ".join(target.split()), (start, end, test)
-
-
-_DIRECTIVE = re.compile(rb"^[ \t]*#[ \t]*(\w+).*", re.M)
+    return b" ".join(target), (start, end, test)
 
 
 def _uncomment(text):
-    return splice(text, 0, len(text), ((m.start(), m.end(), b" ") for m in comments(text)))
+    return splice(text, 0, len(text), ((m.start, m.end, b" ") for m in comments(text)))
 
 
 def _balanced(text):
@@ -387,7 +380,8 @@ def _balanced(text):
     if b"%:" in text or b"??=" in text or b"\\" in text:
         return False
     depth = 0
-    for kind in _DIRECTIVE.findall(_uncomment(text)):
+    for directive in directives(_uncomment(text)):
+        kind = directive.name
         if kind in (b"if", b"ifdef", b"ifndef"):
             depth += 1
         elif kind == b"endif" and depth:
@@ -407,8 +401,11 @@ def _last_branch(unit, arm):
         if not inner or not outer:
             return None
         gap = unit.text[inner[1] : outer[1] - 1]
-        if _conditional(gap) and _DIRECTIVE.sub(b"", _uncomment(gap)).strip(b" ;\t\r\n"):
-            return None
+        if _conditional(gap):
+            gap = _uncomment(gap)
+            lines = ((d.start, d.end, b"") for d in directives(gap))
+            if splice(gap, 0, len(gap), lines).strip(b" ;\t\r\n"):
+                return None
         arm = last
     return arm if isinstance(arm, c.If) else None
 
@@ -512,7 +509,8 @@ def _initializers(unit, fd, analysis):
         loc = unit.info(old).loc
         if loc and loc.file == unit.path and not loc.macro and (span := _span(unit, old)):
             a, b = loc.offset + loc.toklen, span[1]
-            if re.fullmatch(rb"\s*=\s*\w+", unit.text[a:b]):
+            spelled = tokens(unit.text[a:b])
+            if len(spelled) == 2 and spelled[0] == b"=" and word(spelled[1]):
                 yield a, b, b""
 
 
@@ -581,7 +579,7 @@ def _invert_case(unit, st):
     second, close = _span(unit, st.iffalse)
     data = unit.text
     gap = data[stop:second]
-    if not re.fullmatch(rb"\s*else\s*", gap) or data[close - 1 : close] != b"}":
+    if tokens(gap) != [b"else"] or data[close - 1 : close] != b"}":
         return None
     guard = b"if (!" + cond + b") " + data[second : close - 1] + b" break; } "
     return start, end, guard + data[first:stop]
@@ -617,7 +615,7 @@ def _tail_guards(unit, items, jump):
         if not left or not right or not isinstance(arm.iftrue, c.Compound):
             return
         gap = unit.text[left[1] : right[0]]
-        if not re.fullmatch(rb"\s*else\s*", gap) or unit.text[left[1] - 1 : left[1]] != b"}":
+        if tokens(gap) != [b"else"] or unit.text[left[1] - 1 : left[1]] != b"}":
             return
         if not arm.iftrue.block_items or not isinstance(arm.iftrue.block_items[-1], q.JUMPS):
             changes.append((left[1] - 1, left[1] - 1, jump))

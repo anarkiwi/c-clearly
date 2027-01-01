@@ -13,7 +13,8 @@ from .planner import Cost, THRESHOLD
 from .front import LABELS, Opaque, named
 from .model import INTEGERS
 from .printer import text as spelling
-from .source import BYTES, MACRO, plain_body, splice, validated
+from .lexemes import defined
+from .source import BYTES, plain_body, splice, validated
 from .stmt import fresh
 
 
@@ -567,7 +568,7 @@ class Partition:
         manager = self.manager
         if not self.pending and not finalize:
             return passes.run("validate", validated, manager.unit, groups)
-        self.taken.update(m.decode() for m in MACRO.findall(manager.unit.text))
+        self.taken.update(defined(manager.unit.text))
         manager.refresh(groups)
         existing = set(self.taken)
         while True:

@@ -1,7 +1,5 @@
 """Adjacent ``switch`` arms of one body ending in a jump merged into one arm."""
 
-import re
-
 import pytest
 from pycparser import c_ast
 
@@ -11,7 +9,9 @@ from c_clearly.c import cases
 
 def body(text):
     """The reduced C of function ``f`` in ``text`` (from ``f``'s definition on), one line."""
-    return " ".join(text[re.search(r"\n\w+ f\(", text).start() :].split())
+    lines = text.split("\n")
+    at = next(i for i, x in enumerate(lines) if x.partition(" f(")[0].isidentifier() and " f(" in x)
+    return " ".join(" ".join(lines[at:]).split())
 
 
 def test_empty_breaking_arms_merge(tmp_path):

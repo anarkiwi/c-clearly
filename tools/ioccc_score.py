@@ -10,7 +10,6 @@ import json
 import multiprocessing
 import os
 import pathlib
-import re
 import shlex
 import shutil
 import subprocess
@@ -79,30 +78,38 @@ def fetch(dest=WINNERS, url=URL):
     return dest
 
 
+def _named(text):
+    """Whether ``text`` is a Makefile variable's name."""
+    return text.isascii() and text.replace("_", "x").isalnum()
+
+
 def makevars(path):
     """``{name: value}`` of a Makefile's plain assignments, ``+=`` appended, ``${X}`` expanded;
     ``None`` for a value that cannot be expanded."""
     raw = {}
-    text = re.sub(r"\\\n", " ", path.read_text(errors="replace"))
+    text = path.read_text(errors="replace").replace("\\\n", " ")
     for line in text.splitlines():
-        m = re.match(r"^([A-Za-z0-9_]+)\s*(\+?=)\s*(.*)$", line)
-        if m:
-            name, op, val = m.groups()
-            raw[name] = f"{raw.get(name, '')} {val}" if op == "+=" else val
+        head, assigned, val = line.partition("=")
+        name, val = head.removesuffix("+").rstrip(), val.lstrip()
+        if assigned and _named(name):
+            raw[name] = f"{raw.get(name, '')} {val}" if head.endswith("+") else val
     raw = {**KNOWN, **raw}
 
     def expand(val, depth=0):
         if depth > 8 or "`" in val or "$(" in val:
             return None
-        out, pos = [], 0
-        for m in re.finditer(r"\$\{([A-Za-z0-9_]+)\}", val):
-            sub = raw.get(m.group(1))
-            sub = None if sub is None else expand(sub, depth + 1)
+        first, *parts = val.split("${")
+        out = [first]
+        for part in parts:
+            name, closed, rest = part.partition("}")
+            if not closed or not _named(name):
+                out += ["${", part]
+                continue
+            sub = None if name not in raw else expand(raw[name], depth + 1)
             if sub is None:
                 return None
-            out += [val[pos : m.start()], sub]
-            pos = m.end()
-        return "".join(out + [val[pos:]]).strip()
+            out += [sub, rest]
+        return "".join(out).strip()
 
     return {k: expand(raw.get(k, "")) for k in MAKEVARS}
 
