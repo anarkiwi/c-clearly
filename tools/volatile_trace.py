@@ -5,43 +5,12 @@ into a call that logs it through ``__vlog`` (``volatile_trace.c``) and then does
 import re
 import sys
 
+from llvm_irbridge.llvm import operands, split_type
+
 LOAD = re.compile(r"^(\s*)(%[-\w.$]+) = load volatile (.*)$")
 STORE = re.compile(r"^(\s*)store volatile (.*)$")
 MEM = re.compile(r"^(\s*)(?:tail )?call void @llvm\.(memcpy|memmove|memset)\.[\w.]+\((.*)\)(.*)$")
 MEM_OPS = {"memcpy": 2, "memmove": 3, "memset": 4}
-OPEN, CLOSE = "([{<", ")]}>"
-
-
-def split_top(text):
-    """``text`` split at its commas outside brackets and quotes, each part stripped."""
-    parts, depth, quoted, start = [], 0, False, 0
-    for i, ch in enumerate(text):
-        if ch == '"':
-            quoted = not quoted
-        elif quoted:
-            continue
-        elif ch in OPEN:
-            depth += 1
-        elif ch in CLOSE:
-            depth -= 1
-        elif ch == "," and depth == 0:
-            parts.append(text[start:i].strip())
-            start = i + 1
-    parts.append(text[start:].strip())
-    return parts
-
-
-def split_type(text):
-    """``(type, rest)`` of IR text that starts with a type."""
-    if text[0] in OPEN:
-        depth = 0
-        for i, ch in enumerate(text):
-            depth += ch in OPEN
-            depth -= ch in CLOSE
-            if depth == 0:
-                return text[: i + 1], text[i + 1 :].strip()
-    head, _, rest = text.partition(" ")
-    return head, rest.strip()
 
 
 def bits(typ, val):
@@ -117,7 +86,7 @@ def _align(parts):
 def _load(m, helpers):
     """A ``load volatile`` as a call of its logging helper."""
     indent, res, rest = m.groups()
-    parts = split_top(rest)
+    parts = operands(rest)
     load, _ = helpers.access(parts[0], _align(parts))
     return [f"{indent}{res} = call {parts[0]} {load}({parts[1]})"]
 
@@ -125,7 +94,7 @@ def _load(m, helpers):
 def _store(m, helpers):
     """A ``store volatile`` as a call of its logging helper."""
     indent, rest = m.groups()
-    parts = split_top(rest)
+    parts = operands(rest)
     typ, val = split_type(parts[0])
     _, store = helpers.access(typ, _align(parts))
     return [f"{indent}call void {store}({typ} {val}, {parts[1]})"]
@@ -134,7 +103,7 @@ def _store(m, helpers):
 def _mem(m, helpers, line):
     """A volatile ``llvm.mem*`` call, its size logged first."""
     indent, op = m.group(1), MEM_OPS[m.group(2)]
-    size_t, size = split_type(split_top(m.group(3))[2])
+    size_t, size = split_type(operands(m.group(3))[2])
     tag = helpers.tag(m.group(2))
     if size_t != "i64":
         wide = f"%__vsz.{helpers.fresh()}"
@@ -155,7 +124,7 @@ def rewrite(line, helpers):
     if m:
         return _store(m, helpers)
     m = MEM.match(line)
-    if m and split_top(m.group(3))[-1].endswith("true"):
+    if m and operands(m.group(3))[-1].endswith("true"):
         return _mem(m, helpers, line)
     return [line]
 
