@@ -5,7 +5,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY pyproject.toml .
-RUN python3 -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']))" > /tmp/req.txt \
+RUN python3 -c "import tomllib; p=tomllib.load(open('pyproject.toml','rb'))['project']; print('\n'.join(p['dependencies'] + [d for d in p['optional-dependencies']['dev'] if d.startswith('llvm-irbridge')]))" > /tmp/req.txt \
     && pip install -r /tmp/req.txt
 
 FROM deps AS fixtures

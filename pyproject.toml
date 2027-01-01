@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-xdist", "pytest-cov", "black", "pylint", "pysayme>=0.15"]
+dev = ["llvm-irbridge==0.1.0", "pytest", "pytest-xdist", "pytest-cov", "black", "pylint", "pysayme>=0.15"]
 
 [project.scripts]
 c-clearly = "c_clearly.cli:main"

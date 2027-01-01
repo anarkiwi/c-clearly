@@ -16,6 +16,7 @@ import subprocess
 import sys
 from collections import Counter
 
+from llvm_irbridge import lower_c
 from tqdm import tqdm
 
 import volatile_trace
@@ -70,13 +71,11 @@ def volatilize(text, seed, rate):
 def traced(src, exe, include, cwd):
     """Build ``src`` to ``exe`` with each volatile access logged; True when it builds."""
     ll = f"{exe}.ll"
-    code, _, _ = run(
-        ["clang", "-w", "-O0", f"-I{include}", "-S", "-emit-llvm", src, "-o", ll], 300, cwd
-    )
-    if code != 0:
+    try:
+        module = lower_c([pathlib.Path(cwd, src)], ["-w", "-O0", f"-I{include}"], timeout=300)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return False
-    path = pathlib.Path(cwd, ll)
-    path.write_text(volatile_trace.instrument(path.read_text("utf-8")), "utf-8")
+    pathlib.Path(cwd, ll).write_text(volatile_trace.instrument(module), "utf-8")
     code, _, _ = run(["clang", "-w", "-O0", ll, str(RUNTIME), "-o", exe], 300, cwd)
     return code == 0
 
