@@ -5,14 +5,15 @@ A name is volatile when its declared type :func:`involves` ``volatile``, or the 
 
 from __future__ import annotations
 
-import re
 import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
+from itertools import chain, pairwise
 
 from pycparser import c_ast
 
 from . import query as q
+from .lexemes import words
 
 _NAMES = ContextVar("volatile_names", default=frozenset())
 
@@ -71,10 +72,11 @@ def _unit(unit):
     got = _UNITS.get(unit)
     if got is None:
         known, names = kinds(unit.ast), {}
-        words = re.compile(r"\b(" + "|".join(["volatile", *map(re.escape, sorted(known))]) + r")\b")
         for sym in unit.symbols.values():
             if sym.kind in ("VarDecl", "ParmVarDecl") and sym.type is not None:
-                if words.search(f"{sym.type.canon} {sym.type.qual}"):
+                parts = words(f"{sym.type.canon} {sym.type.qual}")
+                tagged = map(" ".join, pairwise(parts))
+                if "volatile" in parts or not known.isdisjoint(chain(parts, tagged)):
                     names.setdefault(sym.function, set()).add(sym.name)
         got = _UNITS[unit] = (known, names)
     return got

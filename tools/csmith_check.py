@@ -9,7 +9,6 @@ import json
 import os
 import pathlib
 import random
-import re
 import shlex
 import shutil
 import subprocess
@@ -25,7 +24,7 @@ CSMITH_ARGS = "--max-funcs 6 --max-block-depth 4"
 CC = ["gcc", "-w", "-O1"]
 FAILURES = ("differs", "volatile-differs", "reduce-error", "reduce-timeout", "reduced-no-build")
 RUNTIME = pathlib.Path(__file__).with_name("volatile_trace.c")
-LOCAL = re.compile(r"^(\s+(?:const )?)(u?int(?:8|16|32|64)_t (l_\d+)(?: = .*|;))$", re.M)
+SCALARS = frozenset(f"{sign}int{bits}_t" for sign in ("", "u") for bits in (8, 16, 32, 64))
 OUTCOMES = ("same", *FAILURES, "skipped")
 
 
@@ -53,19 +52,34 @@ def run(cmd, timeout, cwd):
         return "timeout", b"", b""
 
 
+def _local(line):
+    """The offset past the indentation and ``const`` of a scalar local's declaration, and the
+    local's name, or None."""
+    decl = line.lstrip()
+    start = len(line) - len(decl)
+    if start and decl.startswith("const "):
+        start, decl = start + len("const "), decl.removeprefix("const ")
+    typ, _, rest = decl.partition(" ")
+    name, _, value = rest.partition(" ")
+    if not value and name.endswith(";"):
+        name = name[:-1]
+    elif not value.startswith("= "):
+        return None
+    named = name.startswith("l_") and name[2:].isdecimal()
+    return (start, name) if start and typ in SCALARS and named else None
+
+
 def volatilize(text, seed, rate):
     """Csmith program ``text`` with a seeded ``rate`` of its scalar locals whose address is
     never taken made ``volatile``, and how many."""
     rng, made = random.Random(seed), 0
-
-    def pick(m):
-        nonlocal made
-        if f"&{m.group(3)}" in text or rng.random() >= rate:
-            return m.group(0)
-        made += 1
-        return f"{m.group(1)}volatile {m.group(2)}"
-
-    return LOCAL.sub(pick, text), made
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        found = _local(line)
+        if found and f"&{found[1]}" not in text and rng.random() < rate:
+            made += 1
+            lines[i] = f"{line[:found[0]]}volatile {line[found[0]:]}"
+    return "\n".join(lines), made
 
 
 def traced(src, exe, include, cwd):

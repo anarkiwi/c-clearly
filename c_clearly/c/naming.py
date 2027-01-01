@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import re
 
 from pycparser import c_ast
 
 from . import front
 from . import query as q
-
-IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def named(functions, parent, name, taken=frozenset()):
@@ -24,7 +21,9 @@ def named(functions, parent, name, taken=frozenset()):
         if old == parent or "static" not in f.decl.storage:
             continue
         want = name(parent, f)
-        if want is None or want == old or not IDENTIFIER.fullmatch(want) or want in used:
+        if want is None or want == old or want in used:
+            continue
+        if not (want.isascii() and want.isidentifier()):
             continue
         used.add(want)
         new[old] = want

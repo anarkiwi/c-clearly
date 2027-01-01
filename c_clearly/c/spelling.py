@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import copy
 import functools
-import re
 
 from pycparser import c_ast, c_generator, c_parser
 
 from . import query as q
+from .lexemes import comments, directives, word
 
 #: The statements a macro's name never stands for: the name is printed for expressions.
 STATEMENTS = (*q.LOOPS, *q.JUMPS, c_ast.If, c_ast.Switch, c_ast.Compound, c_ast.Label) + (
@@ -51,16 +51,20 @@ def whole_definition(text, name, first, last):
     ``text`` are the whole replacement list of object-like macro ``name`` (but parentheses
     around it): the first begins the ``#define`` of ``name`` and the last ends that line."""
     start = text.rfind(b"\n", 0, first) + 1
-    head = re.fullmatch(rb"\s*#\s*define\s+(\w+)\s+(\(\s*)*", text[start:first])
+    define = next(directives(text[start:first]), None)
+    if define is None or define.name != b"define":
+        return False
+    body = define.rest.lstrip()
+    opening = body[len(word(body)) :]
+    if word(body).decode() != name or not opening[:1].isspace() or opening.strip(b"( \t\r\f\v"):
+        return False
     end = text.find(b"\n", last[0])
     rest = text[last[0] + last[1] : len(text) if end < 0 else end]
-    rest = re.sub(rb"/\*.*?\*/|//.*", b"", rest)
-    if head is None or head.group(1).decode() != name or rest.rstrip().endswith(b"\\"):
-        return False
+    for comment in reversed(list(comments(rest))):
+        rest = rest[: comment.start] + rest[comment.end :]
     if text.rfind(b"\n", 0, last[0]) + 1 != start:
         return False
-    opened = head.group(0).count(b"(")
-    return re.fullmatch(rb"(\s*\))*\s*", rest) is not None and rest.count(b")") == opened
+    return not rest.strip(b") \t\r\f\v") and rest.count(b")") == opening.count(b"(")
 
 
 def deepest(label):
@@ -80,21 +84,6 @@ def unchain(st):
         else:
             break
     return out or [st]
-
-
-CALL = re.compile(rb"\s*\(")
-
-_LEXEMES = re.compile(
-    rb""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?P<comment>/\*.*?\*/|//[^\n]*)""", re.S
-)
-
-
-def comments(data):
-    """Comment spans outside string and character literals."""
-    if b"/*" in data or b"//" in data:
-        for match in _LEXEMES.finditer(data):
-            if match.lastgroup:
-                yield match
 
 
 def attribute(name, begin, end, texts):

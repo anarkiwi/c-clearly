@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import pathlib
 import platform
-import re
 import subprocess
 from typing import NamedTuple
 
@@ -16,10 +15,10 @@ import ziglang
 from pycparser import c_ast, c_parser
 
 from .query import clone
+from .lexemes import after, words
 from .spelling import (
     BUILTIN_MACROS,
     C89,
-    CALL,
     STATEMENTS,
     attribute,
     deepest,
@@ -190,7 +189,7 @@ class Types:  # pylint: disable=too-few-public-methods
         """The one ``c_ast`` type tree of ``spelling`` every caller gets: to read, not change."""
         got = self.cache.get(spelling)
         if got is None:
-            names = self.typedefs.intersection(re.findall(r"\w+", spelling))
+            names = self.typedefs.intersection(words(spelling))
             got = self.cache[spelling] = parsed_type(spelling, tuple(sorted(names)))
         return got
 
@@ -434,7 +433,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
     def _function_like(self, loc):
         """Whether the macro named at ``loc`` is invoked with arguments."""
         text = self.texts[loc.file]
-        return bool(CALL.match(text, loc.offset + loc.toklen))
+        return after(text, loc.offset + loc.toklen, b"(") is not None
 
     def unit(self, declarations):
         """The ``c_ast`` declarations of the JSON translation unit ``data`` that its main
@@ -914,7 +913,9 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         else:
             items, names = j.get("inner", ()), None
         typ = _type(j)
-        qual = re.sub(r"^((const|volatile)\s+)*", "", typ.canon)
+        qual = typ.canon
+        while qual.startswith(("const ", "volatile ")):
+            qual = qual.partition(" ")[2]
         if "field" in j:
             names = [j["field"]["name"]]
         elif not qual.endswith("]"):

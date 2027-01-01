@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "c-clearly"
-version = "0.11.2"
+version = "0.11.3"
 description = "Lower the cognitive complexity of C function bodies, keeping what they do, and census C readability defects"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -27,7 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["llvm-irbridge==0.1.0", "pytest", "pytest-xdist", "pytest-cov", "black", "pylint", "pysayme>=0.15"]
+dev = ["llvm-irbridge==0.3.0", "pytest", "pytest-xdist", "pytest-cov", "black", "pylint", "pysayme>=0.15"]
 
 [project.scripts]
 c-clearly = "c_clearly.cli:main"
@@ -46,6 +46,9 @@ line-length = 100
 
 [tool.pylint.main]
 extension-pkg-allow-list = ["msgspec"]
+
+[tool.pylint.imports]
+deprecated-modules = ["re", "regex"]
 
 [tool.pylint.format]
 max-line-length = 100

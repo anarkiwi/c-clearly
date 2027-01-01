@@ -1,17 +1,16 @@
 """Recover rectangular array fills and simplify statically known loop entries."""
 
 import math
-import re
 
 from pycparser import c_ast as c
 
 from . import ints, query as q
 from .driver import axis, coordinates
 from .front import Opaque
+from .lexemes import after, comments
 from .local_edits import _conditional, _span
 from .printer import text as expr_text
 from .source import plain_body
-from .spelling import comments
 from .stmt import fresh
 
 
@@ -213,7 +212,7 @@ def _fixed(unit, loop, span, outcome):
     ):
         return None
     source = unit.source(loop.init).encode()
-    notes = b" ".join(m.group() for m in comments(unit.text[start:end]))
+    notes = b" ".join(m.text for m in comments(unit.text[start:end]))
     if b"//" in notes or next(comments(source), None):
         return None
     return start, end, source + b";" + (b" " + notes if notes else b"") + (b" " if outcome else b"")
@@ -253,10 +252,9 @@ class _Scope:
         nest = _nest(self.unit, loop, self.analysis.flow)
         start, end = span
         if not isinstance(loop.stmt, c.Compound):
-            semi = re.compile(rb"\s*;").match(self.unit.text, end)
-            if not semi:
+            end = after(self.unit.text, end, b";")
+            if end is None:
                 return []
-            end = semi.end()
         return self._fill(loop, (start, end), nest, pending) if nest else []
 
     def _fill(self, loop, span, nest, pending):

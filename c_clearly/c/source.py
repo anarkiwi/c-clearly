@@ -1,7 +1,6 @@
 """Source ranges safe to replace and rendering of edits against original byte offsets."""
 
 import os
-import re
 import subprocess
 from bisect import bisect_left
 from itertools import chain
@@ -11,7 +10,7 @@ from pycparser import c_ast
 from . import query as q
 from .printer import render_each
 from .front import command, from_dump
-from .spelling import CALL, comments
+from .lexemes import after, comments, defined, directives
 
 
 def _arity(fd):
@@ -22,12 +21,6 @@ def _arity(fd):
     return sum(not (isinstance(x, c_ast.Typename) and q.is_void(x.type)) for x in params)
 
 
-#: A preprocessor directive other than ``#line``: one a printed definition would lose.
-DIRECTIVE = re.compile(rb"^[ \t]*#[ \t]*(?!line\b|\d)\w", re.M)
-
-
-#: A macro definition, its name.
-MACRO = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.M)
 #: The error handler that keeps a file's bytes that are not UTF-8 through decoding and writing.
 BYTES = "surrogateescape"
 
@@ -45,9 +38,10 @@ def _names(f):
     return {n.name for n in q.walk(f) if isinstance(n, (c_ast.ID, c_ast.Decl)) and n.name}
 
 
-def _defined(unit):
-    """The names ``unit``'s file defines a macro of."""
-    return {m.decode() for m in MACRO.findall(unit.text)}
+def _directed(text):
+    """Whether ``text`` has a directive other than ``#line``: one a printed definition would
+    lose."""
+    return any(d.name != b"line" and not d.name[:1].isdigit() for d in directives(text))
 
 
 def _span(unit, f, macros):
@@ -62,7 +56,7 @@ def _span(unit, f, macros):
     if (loc is not None and loc.macro) or id(f) in unit.retyped:
         return None
     text = unit.text[b.offset : e.offset + e.toklen]
-    if DIRECTIVE.search(text) or not _utf8(text) or (macros and _names(f) & macros):
+    if _directed(text) or not _utf8(text) or (macros and _names(f) & macros):
         return None
     start, end = unit.range(f.body)
     if not plain_body(unit, f):
@@ -78,7 +72,7 @@ def spliceable(unit):
     each with a :func:`_span` no other definition's overlaps, called with its number of
     parameters (with a prototype an old-style definition would no longer take such calls,
     nor promoted arguments)."""
-    macros = _defined(unit)
+    macros = defined(unit.text)
     macros.update(s.name for s in unit.symbols.values() if s.type and "_Atomic" in s.type.canon)
     calls, expansions = {}, set()
     for n, info in unit.sema.items():
@@ -89,7 +83,7 @@ def spliceable(unit):
             loc
             and loc.macro
             and loc.file == unit.path
-            and CALL.match(unit.text, loc.offset + loc.toklen)
+            and after(unit.text, loc.offset + loc.toklen, b"(")
         ):
             expansions.add(loc.offset)
     return _disjoint(unit, macros, calls, sorted(expansions))
@@ -185,7 +179,7 @@ def conditional(text):
 def reserved(unit):
     """Names that could change meaning if shadowed by an inserted declaration."""
     taken = unit.types.typedefs.union(s.name for s in unit.symbols.values())
-    taken.update(m.decode() for m in MACRO.findall(unit.text))
+    taken.update(defined(unit.text))
     return taken
 
 

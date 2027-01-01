@@ -1,7 +1,5 @@
 """Piece parameters computed inside the piece from the others it takes."""
 
-import re
-
 import pytest
 from pycparser import c_ast, c_parser
 
@@ -24,7 +22,8 @@ def arms(expr, own=None):
 
 def params(text):
     """The parameter names of every piece prototype in ``text``."""
-    got = re.findall(r"static void \w+\(([^)]*)\);", text)
+    heads = (rest.partition(")") for rest in text.split("static void ")[1:])
+    got = [head.partition("(")[2] for head, _, after in heads if after.startswith(";")]
     return {p.split()[-1] for ps in got for p in ps.split(",")}
 
 
